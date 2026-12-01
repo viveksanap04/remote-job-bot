@@ -1,4 +1,11 @@
-from career_engine import DB_PATH, connect_database, initialize_database
+from career_engine import (
+    DB_PATH,
+    ELIGIBLE_INDIA,
+    INELIGIBLE_INDIA,
+    UNKNOWN_ELIGIBILITY,
+    connect_database,
+    initialize_database,
+)
 
 
 SOURCE_STATUS = {
@@ -21,8 +28,19 @@ def run_india_job_engine(path=DB_PATH):
                 """
                 SELECT employment_category, COUNT(DISTINCT dedupe_key)
                 FROM jobs
-                WHERE employment_category IN ('India Remote', 'India Hybrid', 'India Onsite')
+                WHERE india_eligibility = 'ELIGIBLE_INDIA'
+                  AND employment_category IN ('India Remote', 'India Hybrid', 'India Onsite')
                 GROUP BY employment_category
+                """
+            )
+        }
+        eligibility_counts = {
+            status: count
+            for status, count in connection.execute(
+                """
+                SELECT india_eligibility, COUNT(DISTINCT dedupe_key)
+                FROM jobs
+                GROUP BY india_eligibility
                 """
             )
         }
@@ -33,6 +51,10 @@ def run_india_job_engine(path=DB_PATH):
         "categories": {
             category: counts.get(category, 0)
             for category in ("India Remote", "India Hybrid", "India Onsite")
+        },
+        "eligibility": {
+            status: eligibility_counts.get(status, 0)
+            for status in (ELIGIBLE_INDIA, INELIGIBLE_INDIA, UNKNOWN_ELIGIBILITY)
         },
         "integrated_sources": [],
         "source_limitations": dict(SOURCE_STATUS),

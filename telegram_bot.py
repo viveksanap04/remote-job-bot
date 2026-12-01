@@ -10,7 +10,11 @@ import certifi
 import requests
 
 from career_engine import (
+    CAREER_TRACKS,
     DB_PATH,
+    ELIGIBLE_INDIA,
+    INELIGIBLE_INDIA,
+    UNKNOWN_ELIGIBILITY,
     connect_database,
     extract_skills,
     initialize_database,
@@ -21,7 +25,13 @@ from telegram_utils import send_telegram_chat_message, telegram_api_request
 
 LOGGER = logging.getLogger(__name__)
 EXPERIENCE_LEVELS = (
+    "Fresher",
+    "Trainee",
+    "Junior",
+    "Entry Level",
+    "Associate",
     "Fresher / Entry Level",
+    "0–1 Years",
     "0–2 Years",
     "2–3 Years",
     "3–5 Years",
@@ -30,8 +40,12 @@ EXPERIENCE_LEVELS = (
     "Experience not specified",
 )
 REMOTE_STATUSES = {"fully_remote", "hybrid", "onsite", "unknown"}
-INDIA_STATUSES = {"eligible", "ineligible", "unknown"}
+INDIA_STATUSES = {ELIGIBLE_INDIA, INELIGIBLE_INDIA, UNKNOWN_ELIGIBILITY}
 APPLICATION_STATUSES = {"Saved", "Applied", "Interview", "Rejected", "Offer", "Dismissed"}
+SENIOR_TITLE_PATTERN = re.compile(
+    r"\b(?:senior|sr\.?|lead|principal|staff|director|head of|manager)\b",
+    re.IGNORECASE,
+)
 SEARCH_STOP_WORDS = {
     "a", "an", "and", "anywhere", "for", "find", "global", "in", "jobs",
     "me", "of", "remote", "show", "the", "to", "work", "with", "worldwide",
@@ -210,14 +224,29 @@ def deterministic_search_filters(text):
     if skills:
         filters["skills"] = skills
 
-    if re.search(r"\b(?:fresher|freshers|graduate|new grad|entry[- ]level|junior)\b", lowered):
-        filters["experience_level"] = "Fresher / Entry Level"
-    elif re.search(r"\b(?:intern|internship)\b", lowered):
+    if re.search(r"\b(?:intern|internship)\b", lowered):
         filters["experience_level"] = "Internship"
+    elif re.search(r"\b(?:trainee|graduate trainee)\b", lowered):
+        filters["experience_level"] = "Trainee"
+    elif re.search(r"\b(?:fresher|freshers|graduate|new grad)\b", lowered):
+        filters["experience_level"] = "Fresher"
+    elif re.search(r"\bjunior\b", lowered):
+        filters["experience_level"] = "Junior"
+    elif re.search(r"\bentry[- ]level\b", lowered):
+        filters["experience_level"] = "Entry Level"
+    elif re.search(r"\bassociate\b", lowered):
+        filters["experience_level"] = "Associate"
     elif re.search(r"\b(?:senior|lead|principal|staff)\b", lowered):
         filters["experience_level"] = "Senior"
+    elif re.search(r"\b(?:0|zero)\s*(?:-|to)\s*1\s*years?\b", lowered):
+        filters["experience_level"] = "0–1 Years"
     elif re.search(r"\b(?:0|zero)\s*(?:-|to)\s*2\s*years?\b", lowered):
         filters["experience_level"] = "0–2 Years"
+
+    for track in CAREER_TRACKS:
+        if track.lower() in lowered:
+            filters["career_track"] = track
+            break
 
     if re.search(r"\bhybrid\b", lowered):
         filters["remote_status"] = "hybrid"
@@ -228,9 +257,9 @@ def deterministic_search_filters(text):
 
     if re.search(r"\bindia\b", lowered):
         filters["india_eligibility"] = (
-            "ineligible"
+            INELIGIBLE_INDIA
             if re.search(r"\b(?:not|excluding|outside)\s+(?:in\s+)?india\b", lowered)
-            else "eligible"
+            else ELIGIBLE_INDIA
         )
     location_match = re.search(r"\b(?:in|near|based in)\s+([a-z][a-z -]{1,30})", lowered)
     if location_match and "india" not in location_match.group(1):
@@ -278,8 +307,9 @@ def llm_search_filters(text):
                         "Convert a job search request into only a JSON object with optional "
                         "string fields: keywords, location, experience_level, remote_status, "
                         "india_eligibility. Allowed remote_status values: fully_remote, hybrid, "
-                        "onsite, unknown. Allowed india_eligibility values: eligible, "
-                        "ineligible, unknown. Do not invent criteria. Return JSON only."
+                        "onsite, unknown. Allowed india_eligibility values: ELIGIBLE_INDIA, "
+                        "INELIGIBLE_INDIA, UNKNOWN_ELIGIBILITY. Do not invent criteria. "
+                        "Return JSON only."
                     ),
                 },
                 {"role": "user", "content": text[:500]},
@@ -326,7 +356,7 @@ def search_jobs(user_id, text, path=DB_PATH):
         preferences = connection.execute(
             """
             SELECT desired_skills, location, experience_level, remote_status,
-                   india_eligibility, llm_enabled
+                   india_eligibility, llm_enabled, desired_tracks
             FROM user_preferences WHERE user_id = ?
             """,
             (user_id,),
@@ -348,20 +378,36 @@ def search_jobs(user_id, text, path=DB_PATH):
         filters.setdefault("remote_status", preferences[3] or "")
         filters.setdefault("india_eligibility", preferences[4] or "")
         filters.setdefault("location", preferences[1] or "")
+        track_preferences = [
+            track.strip()
+            for track in (preferences[6] or "").split(",")
+            if track.strip()
+        ]
+        if "career_track" not in filters and track_preferences:
+            filters["career_tracks"] = track_preferences
         if "skills" not in filters and preferences[0]:
             filters["skills"] = [
                 skill.strip() for skill in preferences[0].split(",") if skill.strip()
             ]
 
         conditions = [
+            "jobs.remote_status = 'fully_remote'",
+            "jobs.india_eligibility = 'ELIGIBLE_INDIA'",
+            "jobs.score >= 70",
             "NOT EXISTS (SELECT 1 FROM user_saved_jobs s "
             "WHERE s.user_id = ? AND s.job_id = jobs.id AND s.status = 'Dismissed')"
         ]
         parameters = [user_id]
-        for field in ("experience_level", "remote_status", "india_eligibility"):
+        for field in ("experience_level", "remote_status", "india_eligibility", "career_track"):
             if filters.get(field):
                 conditions.append(f"jobs.{field} = ?")
                 parameters.append(filters[field])
+        if filters.get("career_tracks"):
+            tracks = filters["career_tracks"]
+            conditions.append(
+                f"jobs.career_track IN ({', '.join('?' for _ in tracks)})"
+            )
+            parameters.extend(tracks)
         if filters.get("location"):
             conditions.append("lower(jobs.location) LIKE lower(?)")
             parameters.append(f"%{filters['location']}%")
@@ -380,7 +426,8 @@ def search_jobs(user_id, text, path=DB_PATH):
             f"""
             SELECT jobs.id, jobs.title, jobs.company, jobs.location, jobs.score,
                    jobs.experience_level, jobs.remote_status, jobs.india_eligibility,
-                   jobs.skills, jobs.application_url, jobs.listing_url
+                   jobs.career_track, jobs.skills, jobs.application_url, jobs.listing_url,
+                   jobs.salary, jobs.published_at
             FROM jobs
             WHERE {' AND '.join(conditions)}
             ORDER BY COALESCE(jobs.score, 0) DESC, jobs.created_at DESC
@@ -390,7 +437,8 @@ def search_jobs(user_id, text, path=DB_PATH):
         ).fetchall()
         return [dict(zip(
             ("id", "title", "company", "location", "score", "experience_level",
-             "remote_status", "india_eligibility", "skills", "application_url", "listing_url"),
+             "remote_status", "india_eligibility", "career_track", "skills",
+             "application_url", "listing_url", "salary", "published_at"),
             row,
         )) for row in rows]
     finally:
@@ -409,13 +457,26 @@ def job_keyboard(job):
 
 
 def job_message(job):
+    india_status = job.get("india_eligibility") or UNKNOWN_ELIGIBILITY
+    india_label = {
+        ELIGIBLE_INDIA: "eligible",
+        INELIGIBLE_INDIA: "ineligible",
+        UNKNOWN_ELIGIBILITY: "unknown",
+    }.get(india_status, "unknown")
     return (
-        f"💼 {job['title']}\n"
-        f"🏢 {job.get('company') or 'Company not specified'}\n"
-        f"📍 {job.get('location') or 'Location not specified'}\n"
-        f"🎯 {job.get('experience_level') or 'Experience not specified'} · "
-        f"{job.get('remote_status') or 'unknown'} · India {job.get('india_eligibility') or 'unknown'}\n"
-        f"⭐ Match score: {job.get('score') if job.get('score') is not None else 'Not scored'}"
+        "New AI/ML Opportunity\n\n"
+        f"India {india_label}\n\n"
+        f"{job['title']}\n"
+        f"{job.get('company') or 'Company not specified'} · "
+        f"{job.get('location') or 'Location not specified'}\n"
+        f"Career track: {job.get('career_track') or 'Not classified'}\n"
+        f"Experience: {job.get('experience_level') or 'Experience not specified'}\n"
+        f"Work mode: {job.get('remote_status') or 'unknown'}\n"
+        f"Location eligibility: {'India accepted' if india_status == ELIGIBLE_INDIA else india_label}\n"
+        f"Skills: {job.get('skills') or 'Not specified'}\n"
+        f"Salary: {job.get('salary') or 'Not disclosed'}\n"
+        f"Relevance score: {job.get('score') if job.get('score') is not None else 'Not scored'}/100\n"
+        f"Posted: {job.get('published_at') or 'Recently'}"
     )
 
 
@@ -463,6 +524,7 @@ def saved_jobs(user_id, path=DB_PATH):
 def update_preference(user_id, name, value, path=DB_PATH):
     valid_fields = {
         "skills": ("desired_skills", None),
+        "track": ("desired_tracks", CAREER_TRACKS),
         "location": ("location", None),
         "experience": ("experience_level", EXPERIENCE_LEVELS),
         "remote": ("remote_status", REMOTE_STATUSES),
@@ -496,8 +558,20 @@ def update_preference(user_id, name, value, path=DB_PATH):
         elif name in valid_fields:
             column, choices = valid_fields[name]
             normalized = "" if value.lower() in {"none", "off", "clear"} else normalize_text(value)
+            if name == "track":
+                tracks = [track.strip() for track in normalized.split(",") if track.strip()]
+                if choices and any(track not in choices for track in tracks):
+                    raise ValueError(f"{name} must be one or more of: {', '.join(choices)}")
+                normalized = ", ".join(dict.fromkeys(tracks))
+            if name == "india":
+                normalized = {
+                    "eligible": ELIGIBLE_INDIA,
+                    "ineligible": INELIGIBLE_INDIA,
+                    "unknown": UNKNOWN_ELIGIBILITY,
+                }.get(normalized.lower(), normalized)
             if choices and normalized not in choices:
-                raise ValueError(f"{name} must be one of: {', '.join(sorted(choices))}")
+                if name != "track":
+                    raise ValueError(f"{name} must be one of: {', '.join(sorted(choices))}")
             if name == "skills":
                 normalized = ", ".join(extract_skills(normalized)) or normalized[:200]
             connection.execute(
@@ -517,7 +591,7 @@ def preference_summary(user_id, path=DB_PATH):
         row = connection.execute(
             """
             SELECT desired_skills, location, experience_level, remote_status,
-                   india_eligibility, alerts_enabled, llm_enabled
+                   india_eligibility, alerts_enabled, llm_enabled, desired_tracks
             FROM user_preferences WHERE user_id = ?
             """,
             (user_id,),
@@ -528,6 +602,7 @@ def preference_summary(user_id, path=DB_PATH):
             f"Skills: {row[0] or 'any'}\nLocation: {row[1] or 'any'}\n"
             f"Experience: {row[2] or 'any'}\nRemote: {row[3] or 'any'}\n"
             f"India eligibility: {row[4] or 'any'}\n"
+            f"Career tracks: {row[7] or 'any'}\n"
             f"Alerts: {'on' if row[5] else 'off'}\n"
             f"LLM search fallback: {'on' if row[6] else 'off'}"
         )
@@ -564,7 +639,7 @@ def _process_message(message, user_id, chat_id, update_id, path):
         reply = (
             "/search <query> — search collected jobs\n"
             "/prefs — view preferences\n"
-            "/prefs skills|location|experience|remote|india <value> — set a filter\n"
+            "/prefs skills|track|location|experience|remote|india <value> — set a filter\n"
             "/prefs alerts on|off — control alerts\n"
             "/prefs llm on|off — opt in/out of external LLM interpretation\n"
             "/saved — list saved jobs\n"
@@ -778,6 +853,20 @@ def process_telegram_update(update, path=DB_PATH):
 
 
 def enqueue_job_alerts(job, path=DB_PATH):
+    application_url = job.get("application_link") or job.get("link")
+    parsed_application_url = urlsplit(application_url or "")
+    if (
+        job.get("remote_status") != "fully_remote"
+        or job.get("india_eligibility") != ELIGIBLE_INDIA
+        or job.get("career_track") not in CAREER_TRACKS
+        or (job.get("experience_level") == "Senior")
+        or job.get("experience_group") == "experienced"
+        or SENIOR_TITLE_PATTERN.search(job.get("title", ""))
+        or int(job.get("analysis", {}).get("score") or 0) < 70
+        or parsed_application_url.scheme not in {"https", "http"}
+        or not parsed_application_url.netloc
+    ):
+        return 0
     initialize_database(path)
     connection = connect_database(path)
     try:
@@ -791,7 +880,7 @@ def enqueue_job_alerts(job, path=DB_PATH):
         users = connection.execute(
             """
             SELECT u.id, u.chat_id, p.desired_skills, p.location, p.experience_level,
-                   p.remote_status, p.india_eligibility
+                   p.remote_status, p.india_eligibility, p.desired_tracks
             FROM telegram_users u JOIN user_preferences p ON p.user_id = u.id
             WHERE u.unsubscribed_at IS NULL AND p.alerts_enabled = 1
             """
@@ -802,9 +891,12 @@ def enqueue_job_alerts(job, path=DB_PATH):
     skills = {skill.strip().lower() for skill in job["analysis"]["skills"]}
     delivered_to = []
     for user in users:
-        user_id, chat_id, skill_pref, location, experience, remote, india = user
+        user_id, chat_id, skill_pref, location, experience, remote, india, track_pref = user
         preferred_skills = {value.strip().lower() for value in (skill_pref or "").split(",") if value.strip()}
+        preferred_tracks = {value.strip() for value in (track_pref or "").split(",") if value.strip()}
         if preferred_skills and not preferred_skills.intersection(skills):
+            continue
+        if preferred_tracks and job.get("career_track") not in preferred_tracks:
             continue
         if location and location.lower() not in str(job.get("location", "")).lower():
             continue
@@ -828,6 +920,8 @@ def enqueue_job_alerts(job, path=DB_PATH):
                 **record,
                 **job,
                 "score": job["analysis"]["score"],
+                "skills": ", ".join(job["analysis"]["skills"]),
+                "published_at": job.get("published"),
                 "experience_level": job.get("experience_level"),
             }),
             job_keyboard(record),

@@ -28,6 +28,8 @@
     a { color:var(--accent); text-decoration:none; }
     .score { float:right; color:var(--teal); font-family:system-ui,sans-serif; font-weight:700; }
     .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+    .job details { margin-top:8px; color:var(--muted); font-family:system-ui,sans-serif; font-size:.85rem; line-height:1.55; }
+    .job summary { cursor:pointer; color:var(--teal); }
     @media (max-width:760px) { header { display:block; } .status { margin-top:18px; } .layout { grid-template-columns:1fr; } input, select { flex:1; min-width:140px; } }
   </style>
 </head>
@@ -38,16 +40,32 @@
   </header>
   <main>
     <div class="toolbar">
+      <input id="keywords" placeholder="Search title, skills, or description" aria-label="Search jobs">
       <input id="location" placeholder="Filter location" aria-label="Filter location">
       <select id="experience" aria-label="Experience level">
         <option value="">All experience levels</option>
-        <option>Fresher / Entry Level</option>
+        <option>Fresher</option>
+        <option>Internship</option>
+        <option>Trainee</option>
+        <option>Junior</option>
+        <option>Entry Level</option>
+        <option>Associate</option>
+        <option>0–1 Years</option>
         <option>0–2 Years</option>
         <option>2–3 Years</option>
         <option>3–5 Years</option>
         <option>Senior</option>
         <option>Internship</option>
         <option>Experience not specified</option>
+      </select>
+      <select id="track" aria-label="Career track">
+        <option value="">All career tracks</option>
+        <option>AI/ML Engineering</option>
+        <option>Data Science &amp; Analytics</option>
+        <option>Generative AI &amp; LLMs</option>
+        <option>NLP</option>
+        <option>Computer Vision</option>
+        <option>Data Engineering &amp; MLOps</option>
       </select>
       <select id="remote" aria-label="Work mode">
         <option value="">All work modes</option>
@@ -58,9 +76,9 @@
       </select>
       <select id="india" aria-label="India eligibility">
         <option value="">Any India eligibility</option>
-        <option value="eligible">India eligible</option>
-        <option value="unknown">India unknown</option>
-        <option value="ineligible">India ineligible</option>
+        <option value="ELIGIBLE_INDIA">India eligible</option>
+        <option value="UNKNOWN_ELIGIBILITY">India unknown</option>
+        <option value="INELIGIBLE_INDIA">India ineligible</option>
       </select>
       <button id="refresh" type="button">Refresh</button>
     </div>
@@ -76,6 +94,11 @@
     const api = location.protocol === 'file:' ? 'http://127.0.0.1:8000' : '';
     const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char]));
     const list = value => Array.isArray(value) ? value : [];
+    const indiaLabel = value => ({
+      ELIGIBLE_INDIA: 'eligible',
+      INELIGIBLE_INDIA: 'ineligible',
+      UNKNOWN_ELIGIBILITY: 'unknown'
+    }[value] || value || 'unknown');
     let trackedJobIds = new Set();
 
     function jobLink(job) {
@@ -120,11 +143,14 @@
             ${esc(job.company || 'Company not specified')} · ${esc(job.location || 'Location not specified')}<br>
             ${esc(job.experience_level || job.experience || 'Experience not specified')}
             ${job.experience_conflict ? ' · Conflicting experience requirements' : ''}
-            · ${esc(job.remote_status || 'unknown')} · India ${esc(job.india_eligibility || 'unknown')}<br>
+            · ${esc(job.career_track || 'Unclassified track')}
+            · ${esc(job.remote_status || 'unknown')} · India ${esc(indiaLabel(job.india_eligibility))}<br>
+            ${job.employment_type ? `${esc(job.employment_type)} · ` : ''}${esc(job.salary || 'Salary not specified')}<br>
             ${esc(job.skills || 'Skills not specified')}<br>
             ${esc(job.source || '')}
             ${link ? `<br><a href="${esc(link)}" target="_blank" rel="noreferrer">Open application</a>` : ''}
           </div>
+          ${job.description ? `<details><summary>Role description</summary><p>${esc(job.description)}</p></details>` : ''}
           <div class="actions">
             <button class="secondary" type="button" data-track="${job.id}" ${tracked ? 'disabled' : ''}>${tracked ? 'Tracking' : 'Track application'}</button>
           </div>
@@ -174,12 +200,14 @@
     async function loadData() {
       const status = document.getElementById('status');
       try {
+        const keywords = encodeURIComponent(document.getElementById('keywords').value);
         const location = encodeURIComponent(document.getElementById('location').value);
         const experience = encodeURIComponent(document.getElementById('experience').value);
+        const track = encodeURIComponent(document.getElementById('track').value);
         const remote = encodeURIComponent(document.getElementById('remote').value);
         const india = encodeURIComponent(document.getElementById('india').value);
         const [jobs, news, applications, summary] = await Promise.all([
-          fetch(`${api}/jobs?minimum_score=35&location=${location}&experience_level=${experience}&remote_status=${remote}&india_eligibility=${india}`).then(readJson),
+          fetch(`${api}/jobs?minimum_score=35&keywords=${keywords}&location=${location}&experience_level=${experience}&career_track=${track}&remote_status=${remote}&india_eligibility=${india}`).then(readJson),
           fetch(`${api}/news?limit=8`).then(readJson),
           fetch(`${api}/applications`).then(readJson),
           fetch(`${api}/summary`).then(readJson)
@@ -196,10 +224,12 @@
     }
 
     document.getElementById('refresh').addEventListener('click', loadData);
-    document.getElementById('location').addEventListener('keydown', event => {
+    ['keywords', 'location'].forEach(id => {
+      document.getElementById(id).addEventListener('keydown', event => {
       if (event.key === 'Enter') loadData();
+      });
     });
-    ['experience', 'remote', 'india'].forEach(id => {
+    ['experience', 'track', 'remote', 'india'].forEach(id => {
       document.getElementById(id).addEventListener('change', loadData);
     });
     loadData();

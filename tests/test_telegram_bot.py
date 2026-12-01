@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from career_engine import initialize_database, save_job
+from career_engine import ELIGIBLE_INDIA, INELIGIBLE_INDIA, initialize_database, save_job
 from telegram_bot import (
     deterministic_search_filters,
     dispatch_pending,
@@ -19,7 +19,7 @@ from telegram_bot import (
 )
 
 
-def build_job(title="Graduate AI Engineer", job_id="entry", experience="Fresher / Entry Level"):
+def build_job(title="Graduate AI Engineer", job_id="entry", experience="Fresher"):
     return {
         "title": title,
         "company": "Example AI",
@@ -28,7 +28,8 @@ def build_job(title="Graduate AI Engineer", job_id="entry", experience="Fresher 
         "application_link": f"https://example.com/{job_id}/apply",
         "location": "India",
         "remote_status": "fully_remote",
-        "india_eligibility": "eligible",
+        "india_eligibility": ELIGIBLE_INDIA,
+        "career_track": "AI/ML Engineering",
         "employment_category": "India Remote",
         "experience_group": "fresher",
         "experience_level": experience,
@@ -61,16 +62,16 @@ class TelegramChatbotTests(unittest.TestCase):
         filters = deterministic_search_filters(
             "show fresher remote Python jobs in India"
         )
-        self.assertEqual(filters["experience_level"], "Fresher / Entry Level")
+        self.assertEqual(filters["experience_level"], "Fresher")
         self.assertEqual(filters["remote_status"], "fully_remote")
-        self.assertEqual(filters["india_eligibility"], "eligible")
+        self.assertEqual(filters["india_eligibility"], ELIGIBLE_INDIA)
         self.assertEqual(filters["skills"], ["Python"])
         self.assertNotIn("keywords", filters)
         self.assertEqual(
             deterministic_search_filters("remote Python jobs not in India")[
                 "india_eligibility"
             ],
-            "ineligible",
+            INELIGIBLE_INDIA,
         )
 
     def test_search_uses_job_filters_and_persisted_user_preferences(self):
@@ -88,9 +89,11 @@ class TelegramChatbotTests(unittest.TestCase):
 
         update_preference(self.user_id, "skills", "Python", self.path)
         update_preference(self.user_id, "remote", "fully_remote", self.path)
+        update_preference(self.user_id, "track", "AI/ML Engineering", self.path)
         saved = search_jobs(self.user_id, "AI jobs", self.path)
         self.assertTrue(saved)
         self.assertTrue(all(job["remote_status"] == "fully_remote" for job in saved))
+        self.assertTrue(all(job["career_track"] == "AI/ML Engineering" for job in saved))
 
     @patch.dict(
         "os.environ",
@@ -198,6 +201,8 @@ class TelegramChatbotTests(unittest.TestCase):
         self.assertEqual(enqueue_job_alerts(job, self.path), 1)
         send_message.assert_called_once()
         self.assertIn("Graduate AI Engineer", send_message.call_args.args[1])
+        self.assertIn("Career track: AI/ML Engineering", send_message.call_args.args[1])
+        self.assertIn("Skills: Python", send_message.call_args.args[1])
         self.assertIsNotNone(send_message.call_args.args[2])
 
     @patch("telegram_bot.send_telegram_chat_message", return_value={"ok": True})

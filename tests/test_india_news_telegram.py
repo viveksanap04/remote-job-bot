@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from career_engine import initialize_database, save_job
+from career_engine import ELIGIBLE_INDIA, initialize_database, save_job
 from india_jobs import SOURCE_STATUS, run_india_job_engine
 from news_engine import (
     ensure_news_columns,
@@ -45,7 +45,7 @@ class IndiaNewsTelegramTests(unittest.TestCase):
                     "link": f"https://example.com/{category.replace(' ', '-')}",
                     "application_link": "",
                     "remote_status": "fully_remote" if category == "India Remote" else category.split()[1].lower(),
-                    "india_eligibility": "eligible",
+                    "india_eligibility": ELIGIBLE_INDIA,
                     "employment_category": category,
                     "experience_group": "junior",
                     "analysis": {
@@ -361,7 +361,7 @@ class IndiaNewsTelegramTests(unittest.TestCase):
 
             self.assertEqual(job_result["new_eligible"], 1)
             self.assertIn(
-                "NEW REMOTE AI/ML JOB",
+                "New AI/ML Opportunity",
                 job_messages.call_args.args[0],
             )
             self.assertIn(

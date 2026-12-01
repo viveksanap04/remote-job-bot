@@ -12,6 +12,10 @@ load_dotenv(Path(__file__).resolve().with_name(".env"))
 
 INDIA_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
 
+ELIGIBLE_INDIA = "ELIGIBLE_INDIA"
+INELIGIBLE_INDIA = "INELIGIBLE_INDIA"
+UNKNOWN_ELIGIBILITY = "UNKNOWN_ELIGIBILITY"
+
 
 DB_PATH = os.getenv("DATABASE_PATH", "career_intelligence.db")
 
@@ -123,6 +127,46 @@ SKILL_ALIASES = {
     "Prompt Engineering": (r"\bprompt engineering\b",),
 }
 
+CAREER_TRACKS = (
+    "AI/ML Engineering",
+    "Data Science & Analytics",
+    "Generative AI & LLMs",
+    "NLP",
+    "Computer Vision",
+    "Data Engineering & MLOps",
+)
+
+CAREER_TRACK_PATTERNS = {
+    "Generative AI & LLMs": (
+        r"\bgenerative ai\b|\bgenai\b|\bllms?\b|\blarge language models?\b",
+        r"\brag\b|\bretrieval[- ]augmented generation\b|\bprompt engineer(?:ing)?\b",
+        r"\blangchain\b|\bagentic ai\b|\bai agents?\b",
+    ),
+    "NLP": (
+        r"\bnlp\b|\bnatural language processing\b|\bcomputational linguistics\b",
+        r"\btext classification\b|\btext analytics\b|\btext mining\b",
+    ),
+    "Computer Vision": (
+        r"\bcomputer vision\b|\bvision engineer(?:ing)?\b",
+        r"\bobject detection\b|\bimage recognition\b|\bimage processing\b",
+    ),
+    "Data Engineering & MLOps": (
+        r"\bdata engineer(?:ing)?\b|\bmlops\b|\bml platform\b",
+        r"\bmodel (?:deployment|serving|infrastructure)\b|\bml infrastructure\b",
+        r"\b(?:data|etl|ml) pipelines?\b|\bdata platform\b",
+    ),
+    "Data Science & Analytics": (
+        r"\bdata scientist\b|\bdata science\b|\bdata analyst\b|\bdata analytics\b",
+        r"\bbusiness intelligence\b|\bstatistical analyst\b",
+    ),
+    "AI/ML Engineering": (
+        r"\bai/?ml engineer(?:ing)?\b|\bmachine learning engineer(?:ing)?\b",
+        r"\bai engineer(?:ing)?\b|\bai trainer\b|\bartificial intelligence\b|"
+        r"\bmachine learning\b",
+        r"\bdeep learning\b|\bml engineer(?:ing)?\b",
+    ),
+}
+
 EXPERIENCE_PATTERNS = (
     ("fresher", ("fresher", "new grad", "graduate", "no experience", "entry level", "entry-level")),
     ("0-1 years", ("0-1 years", "0–1 years", "0 to 1 year", "less than 1 year")),
@@ -131,8 +175,8 @@ EXPERIENCE_PATTERNS = (
 )
 
 ENTRY_LEVEL_PATTERN = re.compile(
-    r"\b(?:fresher|freshers|new[- ]grad(?:uate)?s?|graduates?|junior|entry[- ]level|"
-    r"no (?:prior )?experience)\b",
+    r"\b(?:fresher|freshers|new[- ]grad(?:uate)?s?|graduates?|junior|trainee|"
+    r"associate|entry[- ]level|no (?:prior )?experience)\b",
     re.IGNORECASE,
 )
 EXPERIENCE_RANGE_PATTERN = re.compile(
@@ -182,6 +226,8 @@ def analyze_experience(title, description="", seniority=""):
             return "0–2 Years"
         if minimum >= 5 or maximum > 5:
             return "Senior"
+        if maximum <= 1:
+            return "0–1 Years"
         if maximum <= 2:
             return "0–2 Years"
         if minimum >= 3:
@@ -253,14 +299,25 @@ def analyze_experience(title, description="", seniority=""):
             "conflict": conflict,
         }
 
+    title_lower = normalize_text(title).lower()
+    for pattern, level in (
+        (r"\b(?:trainee|graduate trainee)\b", "Trainee"),
+        (r"\b(?:fresher|graduate|new[- ]grad)\b", "Fresher"),
+        (r"\bjunior\b", "Junior"),
+        (r"\bentry[- ]level\b", "Entry Level"),
+        (r"\bassociate\b", "Associate"),
+    ):
+        if re.search(pattern, title_lower):
+            return {
+                "level": level,
+                "requirement": "required",
+                "evidence": "Entry-level wording in title",
+                "conflict": False,
+            }
     if re.search(
         r"\b(?:fresher|freshers|new[- ]grad(?:uate)?s?|graduate trainee|"
-        r"graduates?|entry[- ]level|junior|associate engineer|"
+        r"graduates?|entry[- ]level|junior|trainee|associate(?: engineer)?|"
         r"no (?:prior )?experience)\b",
-        (title or "").lower(),
-    ) or re.search(
-        r"\b(?:fresher|freshers|new[- ]grad(?:uate)?s?|graduate trainee|"
-        r"entry[- ]level|junior|associate engineer|no (?:prior )?experience)\b",
         lowered,
     ):
         return {
@@ -419,11 +476,36 @@ def is_fully_remote(title, description="", location="", remote=None):
         " ".join(normalize_text(value) for value in (title, description, location))
     )
     lowered = text.lower()
+    office_visits = re.search(
+        r"\b(?:occasional|periodic|monthly|quarterly|regular|required|mandatory)\s+"
+        r"(?:office|in[- ]person|on[- ]site)\s+(?:visits?|days?|attendance)\b|"
+        r"\b(?:office|in[- ]person|on[- ]site)\s+(?:visits?|days?|attendance)\b",
+        lowered,
+    )
+    if office_visits:
+        context = lowered[max(0, office_visits.start() - 24):office_visits.end() + 36]
+        if not re.search(r"\boptional(?:ly)?\b", context):
+            return False
+    required_office = re.search(
+        r"\b(?:must|required|mandatory)\b.{0,40}"
+        r"\b(?:office|in[- ]person|on[- ]site)\b|"
+        r"\b(?:office|in[- ]person|on[- ]site)\b.{0,40}"
+        r"\b(?:required|mandatory)\b",
+        lowered,
+    )
+    if required_office:
+        context = lowered[max(0, required_office.start() - 24):required_office.end() + 36]
+        if not re.search(r"\boptional(?:ly)?\b", context):
+            return False
     if re.search(
         r"\b(?:hybrid|on[- ]?site|office[- ]based|in[- ]office|"
         r"part(?:ly|ially) remote|not (?:fully )?remote|"
         r"remote (?:is )?(?:optional|an option)|"
-        r"days in (?:the )?office)\b",
+        r"days in (?:the )?office|"
+        r"(?:mandatory|required|must)\s+(?:office|in[- ]person|on[- ]site)|"
+        r"(?:office|in[- ]person|on[- ]site)\s+(?:attendance|visits?)\s+"
+        r"(?:is\s+)?(?:mandatory|required)|"
+        r"required\s+(?:to\s+)?(?:travel|visit)\s+to\s+(?:the\s+)?office)\b",
         lowered,
     ):
         return False
@@ -437,9 +519,19 @@ def is_fully_remote(title, description="", location="", remote=None):
         return False
     if remote is True:
         return True
-    return bool(
-        re.search(r"\bremote\b|work from home|fully distributed", lowered)
+    title_remote = bool(re.search(r"\bremote\b|fully distributed", (title or "").lower()))
+    location_remote = bool(
+        re.search(r"\bremote\b|worldwide|anywhere|global", normalize_text(location).lower())
     )
+    description_explicit_remote = bool(
+        re.search(
+            r"\b(?:fully remote|remote[- ]first|remote work|"
+            r"this (?:role|position|job) is remote|work from anywhere|"
+            r"work from home)\b",
+            normalize_text(description).lower(),
+        )
+    )
+    return title_remote or location_remote or description_explicit_remote
 
 
 def india_eligibility_status(description="", location="", location_restrictions=""):
@@ -458,10 +550,18 @@ def india_eligibility_status(description="", location="", location_restrictions=
         r"\bindia\s+(?:is\s+)?(?:not eligible|excluded|unsupported|unavailable)\b",
         r"\b(?:not open|not available|not accepting)\s+(?:to\s+)?(?:applicants|candidates)?\s*(?:from|in)?\s*india\b",
         r"\bnot\s+(?:eligible|open|available|accepting)\b.{0,40}\bindia\b",
+        r"\b(?:requires?|must have|need(?:s)?)\s+(?:a\s+)?"
+        r"(?:valid\s+)?(?:us|u\.s\.|usa|united states|eu|european union)"
+        r"\s+(?:work\s+)?(?:authorization|authorisation|work permit)\b",
+        r"\b(?:us|u\.s\.|usa|united states|eu|european union)"
+        r"\s+(?:work\s+)?(?:authorization|authorisation|work permit)\s+"
+        r"(?:is\s+)?(?:required|mandatory|necessary)\b",
+        r"\b(?:authorized|authorised)\s+to\s+work\s+in\s+"
+        r"(?:the\s+)?(?:us|u\.s\.|usa|united states|eu|european union)\b",
     )
     location_restriction_patterns = (
-        r"\b(?:us|usa|united states|canada|uk|united kingdom|europe|eu|"
-        r"australia|new zealand)\s+only\b",
+        r"\b(?:remote\s*[-–:]?\s*)?(?:us|usa|united states|canada|uk|"
+        r"united kingdom|europe|eu|australia|new zealand)\s+only\b",
         r"\bonly\s+(?:from|in|based in)\s+(?:the\s+)?"
         r"(?:us|usa|united states|canada|uk|united kingdom|europe|eu|"
         r"australia|new zealand)\b",
@@ -474,10 +574,10 @@ def india_eligibility_status(description="", location="", location_restrictions=
         for text in (structured_location, description)
         for pattern in negative_patterns + location_restriction_patterns
     ):
-        return "ineligible"
+        return INELIGIBLE_INDIA
 
     if mentions_india(structured_location):
-        return "eligible"
+        return ELIGIBLE_INDIA
 
     india_acceptance_patterns = (
         r"\b(?:based|located|residing|living)\s+in\s+india\b",
@@ -493,27 +593,59 @@ def india_eligibility_status(description="", location="", location_restrictions=
         r"(?:from|in)?\s*india\b",
     )
     if any(re.search(pattern, description) for pattern in india_acceptance_patterns):
-        return "eligible"
+        return ELIGIBLE_INDIA
 
     has_worldwide_scope = re.search(
         r"\b(?:worldwide|anywhere|global(?:ly)?)\b",
         structured_location,
     )
+    if not has_worldwide_scope:
+        has_worldwide_scope = re.search(
+            r"\b(?:remote[- ](?:worldwide|global)|"
+            r"work from anywhere|anywhere in the world|"
+            r"applicants? (?:accepted|eligible|welcome) worldwide)\b",
+            description,
+        )
+    if has_worldwide_scope:
+        return ELIGIBLE_INDIA
+
+    remote_region_restriction = re.search(
+        r"\bremote\s*(?:[-–:(]\s*)?(?:in\s+)?(?:the\s+)?"
+        r"(?:us|usa|united states|canada|uk|united kingdom|europe|eu|"
+        r"australia|new zealand)\b",
+        structured_location + " " + description,
+    )
+    if remote_region_restriction:
+        return INELIGIBLE_INDIA
+
     has_restricted_region = re.search(
         r"\b(?:us|usa|u\.s\.|united states|canada|uk|united kingdom|"
         r"europe|eu|australia|new zealand)\b",
         structured_location,
     )
-    if structured_location and (
-        (has_restricted_region and not has_worldwide_scope)
-        or not re.search(r"\b(?:remote|worldwide|anywhere|global)\b", structured_location)
-    ):
-        return "ineligible"
-    return "unknown"
+    if structured_location and has_restricted_region:
+        return INELIGIBLE_INDIA
+    return UNKNOWN_ELIGIBILITY
 
 
 def is_india_eligible(description="", location="", location_restrictions=""):
-    return india_eligibility_status(description, location, location_restrictions) == "eligible"
+    return india_eligibility_status(
+        description, location, location_restrictions
+    ) == ELIGIBLE_INDIA
+
+
+def normalize_india_eligibility_status(value):
+    normalized = normalize_text(value).upper()
+    aliases = {
+        "ELIGIBLE": ELIGIBLE_INDIA,
+        ELIGIBLE_INDIA: ELIGIBLE_INDIA,
+        "INELIGIBLE": INELIGIBLE_INDIA,
+        INELIGIBLE_INDIA: INELIGIBLE_INDIA,
+        "UNKNOWN": UNKNOWN_ELIGIBILITY,
+        UNKNOWN_ELIGIBILITY: UNKNOWN_ELIGIBILITY,
+        "": UNKNOWN_ELIGIBILITY,
+    }
+    return aliases.get(normalized, UNKNOWN_ELIGIBILITY)
 
 
 def mentions_india(text):
@@ -551,26 +683,69 @@ def dedupe_key(title, company=""):
     return f"{organization}|{role}" if organization else f"|{role}"
 
 
-def score_job(title, description, company="", location="", salary="", india_eligible=False):
+def classify_career_track(title, description=""):
+    title_text = normalize_text(title).lower()
+    description_text = normalize_text(description).lower()
+    for track, patterns in CAREER_TRACK_PATTERNS.items():
+        if any(re.search(pattern, title_text, re.IGNORECASE) for pattern in patterns):
+            return track
+    for track, patterns in CAREER_TRACK_PATTERNS.items():
+        if any(
+            re.search(pattern, description_text, re.IGNORECASE) for pattern in patterns
+        ):
+            return track
+    return ""
+
+
+def score_job(
+    title,
+    description,
+    company="",
+    location="",
+    salary="",
+    india_eligible=False,
+    career_track="",
+    experience_level="",
+    published="",
+):
     if isinstance(location, (list, tuple)):
         location = ", ".join(normalize_text(value) for value in location)
     text = " ".join((title, description))
     skills = extract_skills(text)
-    score = min(40, len(skills) * 8)
-
-    if re.search(
-        r"\b(?:artificial intelligence|machine learning|ai|ml|llm|data scientist)\b",
-        normalize_text(title),
-        re.IGNORECASE,
-    ):
-        score += 30
-    if is_fresher_experience(title, description):
-        score += 15
+    career_track = career_track or classify_career_track(title, description)
+    score = 25 if career_track in CAREER_TRACKS else 0
+    score += min(25, len(skills) * 5)
+    level = experience_level or analyze_experience(title, description)["level"]
+    if level in {
+        "Fresher", "Fresher / Entry Level", "Trainee", "Junior", "Entry Level",
+        "Associate", "Internship", "0–1 Years", "0–2 Years",
+    } or is_fresher_experience(title, description):
+        score += 20
     if india_eligible:
         score += 15
+    if career_track and (
+        re.search(r"\b(?:ai|ml|machine learning|artificial intelligence|data|llm|"
+                  r"language model|nlp|vision|model|analytics)\b",
+                  normalize_text(description), re.IGNORECASE)
+        or skills
+    ):
+        score += 10
+    if published:
+        try:
+            if isinstance(published, (int, float)) or str(published).isdigit():
+                posted_at = datetime.fromtimestamp(float(published), tz=timezone.utc)
+            else:
+                posted_at = datetime.fromisoformat(str(published).replace("Z", "+00:00"))
+                if posted_at.tzinfo is None:
+                    posted_at = posted_at.replace(tzinfo=timezone.utc)
+            age = datetime.now(timezone.utc) - posted_at
+            if timedelta(0) <= age <= timedelta(days=7):
+                score += 5
+        except (OverflowError, OSError, TypeError, ValueError):
+            pass
 
     return {
-        "score": score,
+        "score": min(score, 100),
         "match": "High" if score >= 70 else "Medium" if score >= 40 else "Low",
         "skills": skills,
         "experience": detect_experience(text),
@@ -600,6 +775,7 @@ def initialize_database(path=DB_PATH):
                 listing_url TEXT NOT NULL,
                 application_url TEXT,
                 location TEXT,
+                description TEXT NOT NULL DEFAULT '',
                 experience TEXT,
                 salary TEXT,
                 skills TEXT,
@@ -607,8 +783,10 @@ def initialize_database(path=DB_PATH):
                 published_at TEXT,
                 closing_at TEXT,
                 remote_status TEXT NOT NULL DEFAULT 'unknown',
-                india_eligibility TEXT NOT NULL DEFAULT 'unknown',
+                employment_type TEXT NOT NULL DEFAULT '',
+                india_eligibility TEXT NOT NULL DEFAULT 'UNKNOWN_ELIGIBILITY',
                 employment_category TEXT NOT NULL DEFAULT 'unknown',
+                career_track TEXT NOT NULL DEFAULT '',
                 experience_group TEXT NOT NULL DEFAULT 'unknown',
                 experience_level TEXT NOT NULL DEFAULT 'Experience not specified',
                 experience_requirement TEXT NOT NULL DEFAULT 'unspecified',
@@ -627,8 +805,9 @@ def initialize_database(path=DB_PATH):
                 skills TEXT NOT NULL DEFAULT '',
                 experience_group TEXT NOT NULL DEFAULT 'unknown',
                 remote_status TEXT NOT NULL DEFAULT 'unknown',
-                india_eligibility TEXT NOT NULL DEFAULT 'unknown',
+                india_eligibility TEXT NOT NULL DEFAULT 'UNKNOWN_ELIGIBILITY',
                 employment_category TEXT NOT NULL DEFAULT 'unknown',
+                career_track TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (job_id, observed_date),
                 FOREIGN KEY(job_id) REFERENCES jobs(id)
             );
@@ -687,6 +866,7 @@ def initialize_database(path=DB_PATH):
                 desired_skills TEXT NOT NULL DEFAULT '',
                 location TEXT NOT NULL DEFAULT '',
                 experience_level TEXT NOT NULL DEFAULT '',
+                desired_tracks TEXT NOT NULL DEFAULT '',
                 remote_status TEXT NOT NULL DEFAULT 'fully_remote',
                 india_eligibility TEXT NOT NULL DEFAULT '',
                 alerts_enabled INTEGER NOT NULL DEFAULT 1,
@@ -742,10 +922,13 @@ def initialize_database(path=DB_PATH):
         connection.execute("DROP TABLE IF EXISTS daily_skill_combinations")
         job_columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
         job_migrations = {
+            "description": "TEXT NOT NULL DEFAULT ''",
             "closing_at": "TEXT",
             "remote_status": "TEXT NOT NULL DEFAULT 'unknown'",
-            "india_eligibility": "TEXT NOT NULL DEFAULT 'unknown'",
+            "employment_type": "TEXT NOT NULL DEFAULT ''",
+            "india_eligibility": "TEXT NOT NULL DEFAULT 'UNKNOWN_ELIGIBILITY'",
             "employment_category": "TEXT NOT NULL DEFAULT 'unknown'",
+            "career_track": "TEXT NOT NULL DEFAULT ''",
             "experience_group": "TEXT NOT NULL DEFAULT 'unknown'",
             "experience_level": "TEXT NOT NULL DEFAULT 'Experience not specified'",
             "experience_requirement": "TEXT NOT NULL DEFAULT 'unspecified'",
@@ -766,13 +949,56 @@ def initialize_database(path=DB_PATH):
             "skills": "TEXT NOT NULL DEFAULT ''",
             "experience_group": "TEXT NOT NULL DEFAULT 'unknown'",
             "remote_status": "TEXT NOT NULL DEFAULT 'unknown'",
-            "india_eligibility": "TEXT NOT NULL DEFAULT 'unknown'",
+            "india_eligibility": "TEXT NOT NULL DEFAULT 'UNKNOWN_ELIGIBILITY'",
             "employment_category": "TEXT NOT NULL DEFAULT 'unknown'",
+            "career_track": "TEXT NOT NULL DEFAULT ''",
         }
         for column, definition in observation_migrations.items():
             if column not in observation_columns:
                 connection.execute(
                     f"ALTER TABLE job_observations ADD COLUMN {column} {definition}"
+                )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_india_eligibility "
+            "ON jobs (india_eligibility)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_job_observations_india_eligibility "
+            "ON job_observations (india_eligibility)"
+        )
+        preference_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(user_preferences)")
+        }
+        if "desired_tracks" not in preference_columns:
+            connection.execute(
+                "ALTER TABLE user_preferences ADD COLUMN desired_tracks TEXT NOT NULL DEFAULT ''"
+            )
+        for table in ("jobs", "job_observations", "user_preferences"):
+            table_columns = {
+                row[1] for row in connection.execute(f"PRAGMA table_info({table})")
+            }
+            if "india_eligibility" in table_columns:
+                connection.execute(
+                    f"""
+                    UPDATE {table}
+                    SET india_eligibility = CASE lower(india_eligibility)
+                        WHEN 'eligible' THEN ?
+                        WHEN 'eligible_india' THEN ?
+                        WHEN 'ineligible' THEN ?
+                        WHEN 'ineligible_india' THEN ?
+                        ELSE ?
+                    END
+                    WHERE india_eligibility IN
+                        ('eligible', 'eligible_india', 'ineligible', 'ineligible_india',
+                         'unknown', 'unknown_eligibility')
+                    """,
+                    (
+                        ELIGIBLE_INDIA,
+                        ELIGIBLE_INDIA,
+                        INELIGIBLE_INDIA,
+                        INELIGIBLE_INDIA,
+                        UNKNOWN_ELIGIBILITY,
+                    ),
                 )
         if "snapshot_version" in observation_columns:
             connection.execute(
@@ -796,6 +1022,9 @@ def save_job(job, path=DB_PATH):
     initialize_database(path)
     connection = connect_database(path)
     try:
+        job["india_eligibility"] = normalize_india_eligibility_status(
+            job.get("india_eligibility")
+        )
         dedupe_key = job["analysis"]["dedupe_key"]
         listing_url = normalize_url(job.get("link", ""))
         application_url = normalize_url(job.get("application_link", ""))
@@ -844,13 +1073,17 @@ def save_job(job, path=DB_PATH):
             """
             INSERT INTO jobs
             (dedupe_key, title, company, source, listing_url, application_url,
-             location, experience, salary, skills, score, published_at, closing_at,
-             remote_status, india_eligibility, employment_category, experience_group,
+             location, description, experience, salary, skills, score, published_at, closing_at,
+            remote_status, employment_type, india_eligibility, employment_category, career_track, experience_group,
              experience_level, experience_requirement, experience_evidence, experience_conflict,
              company_verification, application_verified, last_seen_at, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(dedupe_key) DO UPDATE SET
               application_url=COALESCE(NULLIF(excluded.application_url, ''), jobs.application_url),
+              description=CASE
+                WHEN excluded.description = '' THEN jobs.description
+                ELSE excluded.description
+              END,
               score=excluded.score,
               source=CASE
                 WHEN instr('|' || jobs.source || '|', '|' || excluded.source || '|') > 0
@@ -871,13 +1104,18 @@ def save_job(job, path=DB_PATH):
                 WHEN excluded.remote_status = 'unknown' THEN jobs.remote_status
                 ELSE excluded.remote_status
               END,
+              employment_type=COALESCE(NULLIF(excluded.employment_type, ''), jobs.employment_type),
               india_eligibility=CASE
-                WHEN excluded.india_eligibility = 'unknown' THEN jobs.india_eligibility
+                WHEN excluded.india_eligibility = 'UNKNOWN_ELIGIBILITY' THEN jobs.india_eligibility
                 ELSE excluded.india_eligibility
               END,
               employment_category=CASE
                 WHEN excluded.employment_category = 'unknown' THEN jobs.employment_category
                 ELSE excluded.employment_category
+              END,
+              career_track=CASE
+                WHEN excluded.career_track = '' THEN jobs.career_track
+                ELSE excluded.career_track
               END,
               experience_group=CASE
                 WHEN excluded.experience_group = 'unknown' THEN jobs.experience_group
@@ -908,6 +1146,7 @@ def save_job(job, path=DB_PATH):
                 listing_url,
                 application_url,
                 location,
+                normalize_text(job.get("summary", "")),
                 job["analysis"]["experience"],
                 salary,
                 ", ".join(job["analysis"]["skills"]),
@@ -915,8 +1154,10 @@ def save_job(job, path=DB_PATH):
                 job.get("published", ""),
                 job.get("closing", ""),
                 job.get("remote_status", "unknown"),
-                job.get("india_eligibility", "unknown"),
+                job.get("employment_type", ""),
+                normalize_india_eligibility_status(job.get("india_eligibility")),
                 job.get("employment_category", "unknown"),
+                job.get("career_track", ""),
                 job.get("experience_group", "unknown"),
                 job.get("experience_level", "Experience not specified"),
                 job.get("experience_requirement", "unspecified"),
@@ -931,7 +1172,7 @@ def save_job(job, path=DB_PATH):
         persisted = connection.execute(
             """
             SELECT id, skills, experience_group, remote_status,
-                   india_eligibility, employment_category
+                   india_eligibility, employment_category, career_track
             FROM jobs WHERE dedupe_key = ?
             """,
             (dedupe_key,),
@@ -942,14 +1183,15 @@ def save_job(job, path=DB_PATH):
             """
             INSERT INTO job_observations
             (job_id, observed_date, is_new, skills, experience_group, remote_status,
-             india_eligibility, employment_category)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             india_eligibility, employment_category, career_track)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(job_id, observed_date) DO UPDATE SET
               skills=excluded.skills,
               experience_group=excluded.experience_group,
               remote_status=excluded.remote_status,
               india_eligibility=excluded.india_eligibility,
-              employment_category=excluded.employment_category
+              employment_category=excluded.employment_category,
+              career_track=excluded.career_track
             """,
             (
                 job_id,
@@ -958,8 +1200,9 @@ def save_job(job, path=DB_PATH):
                 persisted[1] or "",
                 persisted[2] or "unknown",
                 persisted[3] or "unknown",
-                persisted[4] or "unknown",
+                persisted[4] or UNKNOWN_ELIGIBILITY,
                 persisted[5] or "unknown",
+                persisted[6] or "",
             ),
         )
         connection.commit()

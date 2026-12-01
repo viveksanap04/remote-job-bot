@@ -6,6 +6,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from career_engine import (
+    ELIGIBLE_INDIA,
+    INELIGIBLE_INDIA,
+    UNKNOWN_ELIGIBILITY,
     has_job_alerted,
     initialize_database,
     mark_job_alerted,
@@ -25,7 +28,7 @@ def build_job(source, url):
         "location": "Worldwide",
         "salary": "",
         "remote_status": "fully_remote",
-        "india_eligibility": "eligible",
+        "india_eligibility": ELIGIBLE_INDIA,
         "employment_category": "India Remote",
         "experience_group": "junior",
         "analysis": {
@@ -47,6 +50,56 @@ def build_alias_job():
 
 
 class JobDeduplicationTests(unittest.TestCase):
+    def test_existing_database_migrates_new_job_details_columns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "career.db")
+            initialize_database(path)
+            connection = sqlite3.connect(path)
+            try:
+                connection.execute("ALTER TABLE jobs DROP COLUMN description")
+                connection.execute("ALTER TABLE jobs DROP COLUMN employment_type")
+                connection.commit()
+            finally:
+                connection.close()
+
+            initialize_database(path)
+            connection = sqlite3.connect(path)
+            try:
+                columns = {
+                    row[1] for row in connection.execute("PRAGMA table_info(jobs)")
+                }
+            finally:
+                connection.close()
+
+        self.assertIn("description", columns)
+        self.assertIn("employment_type", columns)
+
+    def test_job_description_and_employment_type_are_saved_without_erasing_known_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "career.db")
+            first = build_job("OpenAI", "https://example.com/job")
+            first["summary"] = "Build and evaluate machine-learning systems."
+            first["employment_type"] = "Full-time"
+            save_job(first, path)
+
+            second = build_job("Other board", "https://example.com/job")
+            second["summary"] = ""
+            second["employment_type"] = ""
+            save_job(second, path)
+
+            connection = sqlite3.connect(path)
+            try:
+                details = connection.execute(
+                    "SELECT description, employment_type FROM jobs"
+                ).fetchone()
+            finally:
+                connection.close()
+
+        self.assertEqual(
+            details,
+            ("Build and evaluate machine-learning systems.", "Full-time"),
+        )
+
     def test_cross_source_jobs_share_one_database_record_and_daily_observation(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "career.db")
@@ -133,7 +186,7 @@ class JobDeduplicationTests(unittest.TestCase):
                     """
                     UPDATE jobs
                     SET skills = 'SQL', experience_group = 'experienced',
-                        remote_status = 'unknown', india_eligibility = 'unknown',
+                        remote_status = 'unknown', india_eligibility = 'UNKNOWN_ELIGIBILITY',
                         employment_category = 'unknown'
                     """
                 )
@@ -146,7 +199,10 @@ class JobDeduplicationTests(unittest.TestCase):
                     """,
                     (observed_date,),
                 ).fetchone()
-                self.assertEqual(snapshot, ("Python, PyTorch", "fresher", "fully_remote", "eligible"))
+                self.assertEqual(
+                    snapshot,
+                    ("Python, PyTorch", "fresher", "fully_remote", ELIGIBLE_INDIA),
+                )
             finally:
                 connection.close()
 
@@ -188,19 +244,21 @@ class JobDeduplicationTests(unittest.TestCase):
                 row[:8],
                 (
                     "fully_remote",
-                    "eligible",
+                    ELIGIBLE_INDIA,
                     "junior",
-                    "Fresher / Entry Level",
+                    "Junior",
                     "required",
-                    "Entry-level wording in title or description",
+                    "Entry-level wording in title",
                     0,
                     "Unverified",
                 ),
             )
             self.assertEqual(row[8], 0)
             self.assertIsNotNone(row[9])
-            self.assertIn("NEW REMOTE AI/ML JOB", send_message.call_args.args[0])
-        self.assertIn("Fresher / Entry Level", send_message.call_args.args[0])
+            self.assertIn("New AI/ML Opportunity", send_message.call_args.args[0])
+        self.assertIn("Junior", send_message.call_args.args[0])
+        self.assertIn("Career track: AI/ML Engineering", send_message.call_args.args[0])
+        self.assertIn("Relevance score: 80/100", send_message.call_args.args[0])
 
     @patch("jobs.append_sent_job")
     @patch("jobs.get_application_link", return_value="https://example.com/apply")
@@ -215,7 +273,10 @@ class JobDeduplicationTests(unittest.TestCase):
             path = str(Path(directory) / "career.db")
             junior = {
                 **build_job("Remotive", "https://example.com/junior-manager-mention"),
-                "summary": "Junior role. Report to the engineering manager. Remote worldwide.",
+                "summary": (
+                    "Junior role. Report to the engineering manager. "
+                    "Remote worldwide. Python and PyTorch."
+                ),
                 "location": "India",
                 "remote": True,
             }
@@ -240,7 +301,7 @@ class JobDeduplicationTests(unittest.TestCase):
     @patch("jobs.append_sent_job")
     @patch("jobs.get_application_link", return_value="https://example.com/apply")
     @patch("jobs.send_telegram_message", return_value={"ok": True})
-    def test_alert_includes_unknown_and_restricted_india_eligibility_but_not_experienced_roles(
+    def test_unknown_or_ineligible_india_jobs_are_stored_but_never_alerted(
         self,
         send_message,
         _application_link,
@@ -257,7 +318,7 @@ class JobDeduplicationTests(unittest.TestCase):
             }
             self.assertEqual(
                 process_job(unknown_india_job, "Remotive", set(), path),
-                (True, True),
+                (True, False),
             )
 
             unknown_experience_job = {
@@ -269,7 +330,7 @@ class JobDeduplicationTests(unittest.TestCase):
             }
             self.assertEqual(
                 process_job(unknown_experience_job, "Remotive", set(), path),
-                (True, True),
+                (True, False),
             )
 
             experienced_job = {
@@ -293,10 +354,22 @@ class JobDeduplicationTests(unittest.TestCase):
             }
             self.assertEqual(
                 process_job(restricted_job, "Remotive", set(), path),
-                (True, True),
+                (True, False),
             )
-            self.assertEqual(send_message.call_count, 3)
-            self.assertEqual(_application_link.call_count, 3)
+            self.assertEqual(send_message.call_count, 0)
+            self.assertEqual(_application_link.call_count, 0)
+            connection = sqlite3.connect(path)
+            try:
+                statuses = {
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT india_eligibility FROM jobs"
+                    ).fetchall()
+                }
+            finally:
+                connection.close()
+            self.assertIn(UNKNOWN_ELIGIBILITY, statuses)
+            self.assertIn(INELIGIBLE_INDIA, statuses)
 
     @patch("jobs.load_sent_jobs", return_value=set())
     @patch("jobs.fetch_source_jobs", side_effect=[RuntimeError("source unavailable"), []])

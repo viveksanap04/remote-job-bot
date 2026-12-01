@@ -12,7 +12,15 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from career_engine import DB_PATH, connect_database, create_application, initialize_database
+from career_engine import (
+    DB_PATH,
+    ELIGIBLE_INDIA,
+    INELIGIBLE_INDIA,
+    UNKNOWN_ELIGIBILITY,
+    connect_database,
+    create_application,
+    initialize_database,
+)
 from telegram_bot import dispatch_pending, process_telegram_update, verify_webhook_secret
 
 
@@ -121,18 +129,31 @@ def summary():
 @app.get("/jobs")
 def jobs(
     limit: int = 100,
+    keywords: str = "",
     location: str = "",
     minimum_score: int = 0,
     experience_level: str = "",
+    career_track: str = "",
     remote_status: str = "",
     india_eligibility: str = "",
 ):
+    india_eligibility = {
+        "eligible": ELIGIBLE_INDIA,
+        "ineligible": INELIGIBLE_INDIA,
+        "unknown": UNKNOWN_ELIGIBILITY,
+    }.get(india_eligibility.lower(), india_eligibility)
     return query(
         """
         SELECT * FROM jobs
         WHERE score >= ?
+          AND (? = '' OR lower(
+              title || ' ' || COALESCE(company, '') || ' ' || COALESCE(location, '') || ' ' ||
+              COALESCE(description, '') || ' ' || COALESCE(skills, '') || ' ' ||
+              COALESCE(source, '') || ' ' || COALESCE(salary, '')
+          ) LIKE lower(?) ESCAPE '\\')
           AND (? = '' OR lower(location) LIKE lower(?) ESCAPE '\\')
           AND (? = '' OR experience_level = ?)
+          AND (? = '' OR career_track = ?)
           AND (? = '' OR remote_status = ?)
           AND (? = '' OR india_eligibility = ?)
         ORDER BY score DESC, created_at DESC
@@ -140,10 +161,14 @@ def jobs(
         """,
         (
             minimum_score,
+            keywords,
+            like_contains(keywords),
             location,
             like_contains(location),
             experience_level,
             experience_level,
+            career_track,
+            career_track,
             remote_status,
             remote_status,
             india_eligibility,

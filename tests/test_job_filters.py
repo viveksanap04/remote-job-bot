@@ -1,11 +1,14 @@
 import unittest
 
 from career_engine import (
+    ELIGIBLE_INDIA,
+    INELIGIBLE_INDIA,
+    UNKNOWN_ELIGIBILITY,
     india_eligibility_status,
     is_fresher_experience,
     is_fully_remote,
 )
-from jobs import work_classification
+from jobs import remote_status_for, work_classification
 
 
 class JobFilterTests(unittest.TestCase):
@@ -31,32 +34,77 @@ class JobFilterTests(unittest.TestCase):
         self.assertFalse(is_fully_remote("Remote AI Engineer", "Hybrid schedule"))
 
     def test_india_eligibility_is_tristate(self):
-        self.assertEqual(india_eligibility_status(location="Worldwide"), "unknown")
-        self.assertEqual(india_eligibility_status("You can work from anywhere"), "unknown")
-        self.assertEqual(india_eligibility_status(location="US only"), "ineligible")
+        self.assertEqual(india_eligibility_status(location="Worldwide"), ELIGIBLE_INDIA)
+        self.assertEqual(india_eligibility_status("You can work from anywhere"), ELIGIBLE_INDIA)
+        self.assertEqual(india_eligibility_status(location="US only"), INELIGIBLE_INDIA)
         self.assertEqual(
             india_eligibility_status(location="Remote", location_restrictions="US"),
-            "ineligible",
+            INELIGIBLE_INDIA,
         )
-        self.assertEqual(india_eligibility_status("Remote, US only"), "ineligible")
-        self.assertEqual(india_eligibility_status(), "unknown")
+        self.assertEqual(india_eligibility_status("Remote, US only"), INELIGIBLE_INDIA)
+        self.assertEqual(india_eligibility_status(), UNKNOWN_ELIGIBILITY)
         self.assertEqual(
             india_eligibility_status("Applicants are not eligible in India"),
-            "ineligible",
+            INELIGIBLE_INDIA,
+        )
+        self.assertEqual(
+            india_eligibility_status(location="Remote - Global"),
+            ELIGIBLE_INDIA,
+        )
+        self.assertEqual(
+            india_eligibility_status(location="Remote - Asia, India"),
+            ELIGIBLE_INDIA,
+        )
+        self.assertEqual(
+            india_eligibility_status("Requires US work authorization"),
+            INELIGIBLE_INDIA,
         )
 
     def test_remote_classification_keeps_worldwide_and_india_eligibility_separate(self):
         self.assertEqual(
-            work_classification({"location": "Worldwide"}, "fully_remote", "unknown"),
+            work_classification(
+                {"location": "Worldwide"}, "fully_remote", UNKNOWN_ELIGIBILITY
+            ),
             "Fully Remote — Worldwide (India eligibility unknown)",
         )
         self.assertEqual(
-            work_classification({"location": "India"}, "fully_remote", "eligible"),
+            work_classification({"location": "India"}, "fully_remote", ELIGIBLE_INDIA),
             "Fully Remote — India Eligible",
         )
         self.assertEqual(
-            work_classification({"location": "US only"}, "fully_remote", "ineligible"),
+            work_classification(
+                {"location": "US only"}, "fully_remote", INELIGIBLE_INDIA
+            ),
             "Fully Remote — Restricted Countries",
+        )
+
+    def test_description_mention_alone_is_not_remote_evidence(self):
+        self.assertFalse(is_fully_remote("AI Engineer", "Our team works with remote offices."))
+
+    def test_structured_workplace_type_overrides_ambiguous_remote_flag(self):
+        self.assertEqual(
+            remote_status_for(
+                {
+                    "title": "AI Engineer",
+                    "summary": "The team occasionally meets on-site.",
+                    "location": "Remote",
+                    "remote": True,
+                    "workplace_type": "Hybrid",
+                }
+            ),
+            "hybrid",
+        )
+        self.assertEqual(
+            remote_status_for(
+                {
+                    "title": "AI Engineer",
+                    "summary": "",
+                    "location": "Remote",
+                    "remote": False,
+                    "workplace_type": "Remote",
+                }
+            ),
+            "fully_remote",
         )
 
 

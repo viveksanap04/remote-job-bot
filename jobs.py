@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import sqlite3
 import time
@@ -14,8 +15,12 @@ import requests
 from bs4 import BeautifulSoup
 
 from career_engine import (
+    CAREER_TRACKS,
     DB_PATH,
+    ELIGIBLE_INDIA,
+    INELIGIBLE_INDIA,
     analyze_experience,
+    classify_career_track,
     has_job_alerted,
     initialize_database,
     is_fresher_experience,
@@ -44,21 +49,33 @@ SOURCE_SPECS = (
     ("Remotive", "remotive", "https://remotive.com/api/remote-jobs?limit=100"),
     ("Jobicy", "jobicy", "https://jobicy.com/api/v2/remote-jobs?count=100"),
     ("Arbeitnow", "arbeitnow", "https://www.arbeitnow.com/api/job-board-api"),
+    ("OpenAI", "ashby", "https://api.ashbyhq.com/posting-api/job-board/openai?includeCompensation=true"),
     (
         "Anthropic",
         "greenhouse",
-        "https://boards-api.greenhouse.io/v1/boards/anthropic/jobs?content=true",
+        "https://boards-api.greenhouse.io/v1/boards/anthropic/jobs?content=true&pay_transparency=true",
     ),
     (
         "Databricks",
         "greenhouse",
-        "https://boards-api.greenhouse.io/v1/boards/databricks/jobs?content=true",
+        "https://boards-api.greenhouse.io/v1/boards/databricks/jobs?content=true&pay_transparency=true",
     ),
     (
         "Scale AI",
         "greenhouse",
-        "https://boards-api.greenhouse.io/v1/boards/scaleai/jobs?content=true",
+        "https://boards-api.greenhouse.io/v1/boards/scaleai/jobs?content=true&pay_transparency=true",
     ),
+    (
+        "GitLab",
+        "greenhouse",
+        "https://boards-api.greenhouse.io/v1/boards/gitlab/jobs?content=true&pay_transparency=true",
+    ),
+    (
+        "Dropbox",
+        "greenhouse",
+        "https://boards-api.greenhouse.io/v1/boards/dropbox/jobs?content=true&pay_transparency=true",
+    ),
+    ("Spotify", "lever", "https://api.lever.co/v0/postings/spotify?mode=json"),
 )
 SOURCE_LIMITATIONS = {
     "Working Nomads": "Not integrated: the probed public RSS URL returned HTTP 404; no replacement feed/API was verified.",
@@ -66,18 +83,19 @@ SOURCE_LIMITATIONS = {
     "Jobspresso": "Not integrated: the public RSS feed returned no entries during the latest check.",
 }
 
-AI_ROLE_PATTERN = re.compile(
-    r"\b(?:ai|ml|llm|genai|mlo?ps|machine learning|artificial intelligence|"
-    r"deep learning|data scientist|data science|nlp|computer vision|"
-    r"prompt engineer|ai trainer)\b",
-    re.IGNORECASE,
-)
 FRESHER_ROLE_PATTERN = re.compile(
     r"\b(?:fresher|graduate|new grad|entry[- ]level|intern)\b",
     re.IGNORECASE,
 )
 SENIOR_ROLE_PATTERN = re.compile(
     r"\b(?:senior|sr\.?|lead|principal|staff|director|head of|manager)\b",
+    re.IGNORECASE,
+)
+SENIOR_REQUIREMENT_PATTERN = re.compile(
+    r"\b(?:senior[- ]level|principal[- ]level|staff[- ]level)\s+"
+    r"(?:role|position|candidate|experience)\b|"
+    r"\b(?:seeking|looking for|requires?)\s+(?:a\s+)?"
+    r"(?:senior|lead|principal|staff)\s+(?:engineer|scientist|developer|candidate)\b",
     re.IGNORECASE,
 )
 
@@ -117,7 +135,9 @@ def source_job(
     company="",
     location="",
     location_restrictions="",
-    remote=True,
+    remote=None,
+    workplace_type="",
+    employment_type="",
     salary="",
     published="",
     closing="",
@@ -134,6 +154,8 @@ def source_job(
         "location": location,
         "location_restrictions": location_restrictions,
         "remote": remote,
+        "workplace_type": normalize_text(workplace_type),
+        "employment_type": normalize_text(employment_type),
         "salary": normalize_text(salary),
         "published": published,
         "closing": closing,
@@ -338,6 +360,7 @@ def parse_greenhouse(response, source):
         location = item.get("location") or ""
         if isinstance(location, dict):
             location = location.get("name", "")
+        salary = greenhouse_salary(item.get("pay_input_ranges"))
         job = source_job(
             item.get("title", ""),
             unescape(item.get("content", "")),
@@ -345,8 +368,218 @@ def parse_greenhouse(response, source):
             source,
             company=item.get("company_name") or source,
             location=location,
-            published=item.get("first_published", ""),
+            published=item.get("first_published") or item.get("updated_at", ""),
             closing=item.get("application_deadline", ""),
+            salary=salary,
+            employment_type=greenhouse_employment_type(item.get("metadata")),
+        )
+        if job:
+            jobs.append(job)
+    return jobs
+
+
+def greenhouse_salary(ranges):
+    if not isinstance(ranges, list):
+        return ""
+    for item in ranges:
+        if not isinstance(item, dict):
+            continue
+        title = html_text(item.get("title", "")).lower()
+        if re.search(r"\b(?:bonus|commission|equity|stock|incentive)\b", title):
+            continue
+        period_text = f'{title} {html_text(item.get("blurb", "")).lower()}'
+        if re.search(r"\b(?:hourly|per hour|an hour|/ ?hr)\b", period_text):
+            period = "hour"
+        elif re.search(r"\b(?:annual(?:ly)?|yearly|per year|a year|/ ?yr)\b", period_text):
+            period = "year"
+        elif re.search(r"\b(?:monthly|per month|a month)\b", period_text):
+            period = "month"
+        else:
+            continue
+        currency = normalize_text(item.get("currency_type", "")).upper()
+        if not currency:
+            continue
+        divisor = 1 if currency in {
+            "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW",
+            "PYG", "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF",
+        } else 1000 if currency in {"BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"} else 100
+        minimum = item.get("min_cents")
+        maximum = item.get("max_cents")
+        try:
+            minimum = float(minimum) / divisor if minimum is not None else None
+            maximum = float(maximum) / divisor if maximum is not None else None
+        except (TypeError, ValueError):
+            continue
+        salary = format_salary_range(minimum, maximum, currency, period)
+        if salary:
+            return salary
+    return ""
+
+
+def greenhouse_employment_type(metadata):
+    if not isinstance(metadata, list):
+        return ""
+    for item in metadata:
+        if not isinstance(item, dict) or normalize_text(item.get("name", "")).lower() != "employment type":
+            continue
+        value = item.get("value")
+        return value if isinstance(value, str) else ""
+    return ""
+
+
+def format_salary_range(minimum, maximum, currency, period):
+    def format_part(value):
+        if value is None:
+            return ""
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return ""
+        if not math.isfinite(number):
+            return ""
+        return f"{number:,.0f}" if number.is_integer() else f"{number:,.2f}".rstrip("0").rstrip(".")
+
+    low, high = format_part(minimum), format_part(maximum)
+    if not low and not high:
+        return ""
+    amount = f"{low}-{high}" if low and high else low or high
+    return f"{currency} {amount} per {period}"
+
+
+def parse_ashby(response, source):
+    data = response.json()
+    if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
+        raise ValueError("Ashby returned an unexpected response")
+    jobs = []
+    for item in data["jobs"]:
+        if not isinstance(item, dict):
+            continue
+        workplace_type = item.get("workplaceType", "")
+        remote = None
+        if normalize_text(workplace_type):
+            remote = normalize_text(workplace_type).lower() in {"remote", "fully remote"}
+        elif isinstance(item.get("isRemote"), bool):
+            remote = item["isRemote"]
+        restrictions = item.get("locationRestrictions") or ""
+        if isinstance(restrictions, list):
+            restrictions = ", ".join(normalize_text(value) for value in restrictions)
+        job = source_job(
+            item.get("title", ""),
+            item.get("descriptionHtml") or item.get("descriptionPlain", ""),
+            item.get("jobUrl") or item.get("applyUrl", ""),
+            source,
+            company=item.get("companyName") or source,
+            location=item.get("location", ""),
+            location_restrictions=restrictions,
+            remote=remote,
+            workplace_type=workplace_type,
+            employment_type=item.get("employmentType", ""),
+            salary=ashby_salary(item.get("compensation")),
+            published=item.get("publishedAt", ""),
+            seniority=item.get("seniority", ""),
+        )
+        if job:
+            jobs.append(job)
+    return jobs
+
+
+def ashby_salary(compensation):
+    if not isinstance(compensation, dict):
+        return ""
+    tiers = compensation.get("compensationTiers", [])
+    if not isinstance(tiers, list):
+        return ""
+    periods = {
+        "1 YEAR": "year",
+        "1 MONTH": "month",
+        "1 HOUR": "hour",
+        "1 DAY": "day",
+    }
+    for tier in tiers:
+        components = tier.get("components", []) if isinstance(tier, dict) else []
+        if not isinstance(components, list):
+            continue
+        for component in components:
+            if not isinstance(component, dict) or component.get("compensationType") != "Salary":
+                continue
+            period = periods.get(normalize_text(component.get("interval", "")).upper())
+            currency = normalize_text(component.get("currencyCode", "")).upper()
+            if not period or not currency:
+                continue
+            salary = format_salary_range(
+                component.get("minValue"),
+                component.get("maxValue"),
+                currency,
+                period,
+            )
+            if salary:
+                return salary
+    return ""
+
+
+def parse_lever(response, source):
+    data = response.json()
+    if not isinstance(data, list):
+        raise ValueError("Lever returned an unexpected response")
+    jobs = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        categories = item.get("categories")
+        categories = categories if isinstance(categories, dict) else {}
+        description = item.get("description") or ""
+        for section in item.get("lists", []) if isinstance(item.get("lists"), list) else []:
+            if not isinstance(section, dict):
+                continue
+            heading = section.get("text", "")
+            body = section.get("content", "")
+            description += f" <h3>{heading}</h3> {body}" if heading else f" {body}"
+        description += f' {item.get("additional") or ""}'
+        workplace_type = item.get("workplaceType", "")
+        remote = None
+        if normalize_text(workplace_type):
+            remote = normalize_text(workplace_type).lower() in {"remote", "fully remote"}
+        elif isinstance(item.get("remote"), bool):
+            remote = item["remote"]
+        salary_data = item.get("salaryRange")
+        salary = ""
+        if isinstance(salary_data, dict):
+            periods = {
+                "per-year-salary": "year",
+                "per-month-salary": "month",
+                "per-hour-wage": "hour",
+            }
+            period = periods.get(normalize_text(salary_data.get("interval", "")).lower())
+            currency = normalize_text(salary_data.get("currency", "")).upper()
+            if period and currency:
+                salary = format_salary_range(
+                    salary_data.get("min"),
+                    salary_data.get("max"),
+                    currency,
+                    period,
+                )
+        created_at = item.get("createdAt", "")
+        if isinstance(created_at, (int, float)):
+            try:
+                created_at = datetime.fromtimestamp(
+                    created_at / 1000, tz=timezone.utc
+                ).isoformat()
+            except (OverflowError, OSError, ValueError):
+                created_at = ""
+        job = source_job(
+            item.get("text", ""),
+            description,
+            item.get("hostedUrl", ""),
+            source,
+            company=item.get("company", "") or source,
+            location=categories.get("location", ""),
+            location_restrictions=item.get("country", ""),
+            remote=remote,
+            workplace_type=workplace_type,
+            employment_type=categories.get("commitment", ""),
+            salary=salary,
+            published=created_at,
+            seniority=item.get("seniority", ""),
         )
         if job:
             jobs.append(job)
@@ -361,6 +594,8 @@ SOURCE_PARSERS = {
     "jobicy": parse_jobicy,
     "arbeitnow": parse_arbeitnow,
     "greenhouse": parse_greenhouse,
+    "ashby": parse_ashby,
+    "lever": parse_lever,
 }
 
 
@@ -449,7 +684,7 @@ def get_application_link(job_url):
 
 
 def is_ai_role(title):
-    return bool(AI_ROLE_PATTERN.search(title))
+    return bool(classify_career_track(title))
 
 
 def job_experience_group(title, description, seniority):
@@ -473,15 +708,26 @@ def remote_status_for(job):
     description = job["summary"]
     location = job.get("location", "")
     text = f"{description} {location}"
+    workplace_type = normalize_text(job.get("workplace_type", "")).lower()
+    if workplace_type == "hybrid":
+        return "hybrid"
+    if workplace_type in {"on-site", "onsite", "office"}:
+        return "onsite"
     if re.search(
         r"\b(?:hybrid|part(?:ly|ially) remote|remote (?:is )?(?:optional|an option)|"
-        r"days in (?:the )?office)\b",
+        r"days in (?:the )?office|"
+        r"(?:mandatory|required|must)\s+(?:office|in[- ]person|on[- ]site)|"
+        r"(?:office|in[- ]person|on[- ]site)\s+(?:attendance|visits?)\s+"
+        r"(?:is\s+)?(?:mandatory|required)|"
+        r"required\s+(?:to\s+)?(?:travel|visit)\s+to\s+(?:the\s+)?office)\b",
         text,
         re.IGNORECASE,
     ):
         return "hybrid"
     if re.search(r"\b(?:on[- ]?site|office[- ]based|in[- ]office)\b", text, re.IGNORECASE):
         return "onsite"
+    if workplace_type in {"remote", "fully remote"}:
+        return "fully_remote"
     remote = is_fully_remote(
         job["title"],
         description,
@@ -542,14 +788,14 @@ def format_salary(job, analysis):
 
 def work_classification(job, remote_status, india_status):
     if remote_status == "hybrid":
-        return "India Hybrid" if india_status == "eligible" else "Hybrid"
+        return "India Hybrid" if india_status == ELIGIBLE_INDIA else "Hybrid"
     if remote_status == "onsite":
-        return "India Onsite" if india_status == "eligible" else "Onsite"
+        return "India Onsite" if india_status == ELIGIBLE_INDIA else "Onsite"
     if remote_status != "fully_remote":
         return "Work mode unknown"
-    if india_status == "eligible":
+    if india_status == ELIGIBLE_INDIA:
         return "Fully Remote — India Eligible"
-    if india_status == "ineligible":
+    if india_status == INELIGIBLE_INDIA:
         return "Fully Remote — Restricted Countries"
 
     location_text = normalize_text(
@@ -609,39 +855,41 @@ def experience_label(job, analysis):
 
 
 def build_alert(job, analysis, application_url):
-    work = work_classification(
-        job, job["remote_status"], job["india_eligibility"]
-    )
     location = (
         job.get("location")
         or job.get("location_restrictions")
         or "Not specified"
     )
-    return f"""🚀 NEW REMOTE AI/ML JOB
+    return f"""New AI/ML Opportunity
 
-💼 Role: {job["title"]}
-🏢 Company: {job.get("company") or "Not specified"}
-📡 Source: {job["source"]}
-🎯 Experience: {experience_label(job, analysis)}
-🤖 Skills: {" • ".join(analysis["skills"]) or "Not specified"}
-🌍 Work mode: {work}
-📍 Location: {location}
-🇮🇳 India eligibility: {job["india_eligibility"].title()}
-📅 Posted: {format_job_date(job.get("published"))}
-💰 Salary: {format_salary(job, analysis)}
-⭐ Match Score: {analysis["score"]}/100
-🏢 Company verification: {job.get("company_verification", "Unverified")}
-🔗 Official application URL (not independently verified): {application_url}
+India eligible
+
+{job["title"]}
+
+{job.get("company") or "Company not specified"} · {location}
+
+- Career track: {job.get("career_track") or "Not classified"}
+- Experience: {experience_label(job, analysis)}
+- Work mode: Fully Remote
+- Location eligibility: India accepted
+- Skills: {", ".join(analysis["skills"]) or "Not specified"}
+- Salary: {format_salary(job, analysis)}
+- Relevance score: {analysis["score"]}/100
+- Posted: {format_job_date(job.get("published"))}
+
+India eligibility evidence: India accepted
+Application URL (not independently verified): {application_url}
 """
 
 
 def process_job(job, source, sent_urls, path=DB_PATH):
     title = job["title"]
-    if not is_ai_role(title):
+    career_track = classify_career_track(title, job.get("summary", ""))
+    if not career_track:
         return False, False
 
     link = normalize_url(job.get("link", ""))
-    if not link:
+    if not link or not urlparse(link).netloc:
         return False, False
 
     remote_status = remote_status_for(job)
@@ -650,7 +898,7 @@ def process_job(job, source, sent_urls, path=DB_PATH):
         job.get("location", ""),
         job.get("location_restrictions", ""),
     )
-    india_eligible = india_status == "eligible"
+    india_eligible = india_status == ELIGIBLE_INDIA
     experience_group = job_experience_group(
         title, job["summary"], job.get("seniority", "")
     )
@@ -658,11 +906,6 @@ def process_job(job, source, sent_urls, path=DB_PATH):
         title, job["summary"], job.get("seniority", "")
     )
     title_seniority = " ".join((title, job.get("seniority", "")))
-    eligible_for_alert = (
-        experience_group in {"fresher", "junior", "unknown"}
-        and not SENIOR_ROLE_PATTERN.search(title_seniority)
-        and remote_status == "fully_remote"
-    )
     analysis = score_job(
         title,
         f'{job["summary"]} {job.get("seniority", "")}',
@@ -670,6 +913,9 @@ def process_job(job, source, sent_urls, path=DB_PATH):
         job.get("location") or job.get("location_restrictions", ""),
         job.get("salary", ""),
         india_eligible=india_eligible,
+        career_track=career_track,
+        experience_level=experience_analysis["level"],
+        published=job.get("published", ""),
     )
     if not job.get("company"):
         analysis["dedupe_key"] = "url:" + link
@@ -682,6 +928,7 @@ def process_job(job, source, sent_urls, path=DB_PATH):
         "remote_status": remote_status,
         "india_eligibility": india_status,
         "employment_category": india_category(job, remote_status, india_eligible),
+        "career_track": career_track,
         "experience_group": experience_group,
         "experience_level": experience_analysis["level"],
         "experience_requirement": experience_analysis["requirement"],
@@ -692,18 +939,32 @@ def process_job(job, source, sent_urls, path=DB_PATH):
         "analysis": analysis,
     }
     is_new = save_job(job_record, path)
-    if is_new:
-        enqueue_job_alerts(job_record, path)
-
-    if not eligible_for_alert or has_job_alerted(analysis["dedupe_key"], path):
+    senior_role = (
+        experience_analysis["level"] == "Senior"
+        or bool(SENIOR_ROLE_PATTERN.search(title_seniority))
+        or bool(SENIOR_REQUIREMENT_PATTERN.search(job["summary"]))
+        or experience_group == "experienced"
+    )
+    if (
+        remote_status != "fully_remote"
+        or india_status != ELIGIBLE_INDIA
+        or senior_role
+        or career_track not in CAREER_TRACKS
+        or analysis["score"] < 70
+        or has_job_alerted(analysis["dedupe_key"], path)
+    ):
         return is_new, False
     if link in sent_urls:
         mark_job_alerted(analysis["dedupe_key"], path)
         return is_new, False
 
     application_url = get_application_link(link)
+    application_url = normalize_url(application_url)
+    if not application_url or not urlparse(application_url).netloc:
+        return is_new, False
     job_record["application_link"] = application_url
     save_job(job_record, path)
+    enqueue_job_alerts(job_record, path)
     send_telegram_message(build_alert(job_record, analysis, application_url))
 
     mark_job_alerted(analysis["dedupe_key"], path)
@@ -740,8 +1001,6 @@ def run_global_job_engine(path=DB_PATH):
         alert_count = 0
         processing_issues = []
         for job in jobs:
-            if not is_ai_role(job["title"]):
-                continue
             try:
                 is_new, alerted = process_job(job, source, sent_urls, path)
             except (

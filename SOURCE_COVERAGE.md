@@ -1,6 +1,6 @@
 # Source coverage and integration notes
 
-Endpoint checks below were performed on 2026-11-12. Counts are records returned during that check, not counts of AI/ML jobs. They confirm that the public endpoint responded and returned parseable records; they do not guarantee future availability or independently verify every listing.
+Counts below are from endpoint checks on 2026-11-12. The four newly added employer endpoints were smoke-tested on 2026-12-01; only their HTTP availability was recorded, not live listing counts. These checks do not guarantee future availability or independently verify every listing.
 
 ## Global remote jobs
 
@@ -12,23 +12,35 @@ Endpoint checks below were performed on 2026-11-12. Counts are records returned 
 | Remotive | Public JSON API | Parsed 14 listings |
 | Jobicy | Public jobs API | Parsed 100 listings |
 | Arbeitnow | Public job-board API | Parsed 300 listings |
+| OpenAI | Public Ashby job-board API | HTTP 200; compensation-enabled endpoint |
 | Anthropic | Public Greenhouse job-board API | 670 listings returned |
 | Databricks | Public Greenhouse job-board API | 909 listings returned |
 | Scale AI | Public Greenhouse job-board API | 170 listings returned |
-| **Total** | **9 distinct employer/job-board sites** | **2,306 records returned** |
+| GitLab | Public Greenhouse job-board API | HTTP 200 |
+| Dropbox | Public Greenhouse job-board API | HTTP 200 |
+| Spotify | Public Lever postings API | HTTP 200 |
+| **Total** | **13 configured source endpoints** | **Four additional employer boards checked on 2026-12-01** |
 | Working Nomads | Not integrated | The probed RSS URL returned HTTP 404; no replacement feed/API was verified |
 | Remote.co | Not integrated | The public feed probe timed out; no stable public API/feed was verified |
 | Jobspresso | Not integrated | Its public RSS feed returned no entries during the latest check |
 
-The three company sources use Greenhouse's public job-board endpoints and link to the employers' listed postings. Their full listings are passed through the same AI/ML and remote-status filters as other sources; country or location restrictions are retained rather than treated as worldwide eligibility. Listings are not independently validated, and application links remain labeled unverified.
+Company sources use official public Greenhouse, Ashby, and Lever job-board APIs and link to the employers' own listings. New Ashby and Lever adapters retain structured workplace mode, employment type, compensation, and posting dates where the source provides them. Greenhouse feeds request pay-transparency fields and only use a salary range when its pay period is explicit. All listings pass through the same AI/ML and remote-status filters as other sources; location restrictions remain separate from work mode and are not assumed to be worldwide. Sources cover employers in multiple countries, but a global source does not imply that every remote opening accepts candidates worldwide. India-eligible alerts continue to require explicit eligibility evidence. Listings are not independently validated, and application links remain labeled unverified. Four new endpoints (OpenAI, GitLab, Dropbox, Spotify) returned HTTP 200 during a check on 2026-12-01; live record counts are not included in that smoke check.
 
-AI/ML listings are retained when experience, remote status, or India eligibility is unknown. Alerts cover fully remote roles without a known over-two-years requirement or explicit senior title; unknown experience and India eligibility are labeled as unknown. India eligibility is evaluated separately from worldwide remote claims. Hybrid and onsite listings are classified and stored but are not sent as remote-job alerts.
+The six career tracks are AI/ML Engineering, Data Science & Analytics, Generative AI & LLMs, NLP, Computer Vision, and Data Engineering & MLOps. Experience classification preserves Fresher, Internship, Trainee, Junior, Entry Level, Associate, 0–1 years, and 0–2 years as distinct target labels.
+
+Classified career-track listings are retained even when India eligibility or work mode is unknown; unknown is not silently converted into eligibility. India eligibility and remote work mode are independent classifications. Worldwide/anywhere/global remote roles are eligible, but a US-based employer alone is not evidence of a US-only restriction. Explicit country restrictions and work-authorization requirements can make a job ineligible.
+
+India eligibility is stored as `ELIGIBLE_INDIA`, `INELIGIBLE_INDIA`, or `UNKNOWN_ELIGIBILITY`. Existing lowercase values are upgraded during database initialization.
+
+Telegram job alerts require a supported career track, fully remote work with no mandatory office attendance, explicit India eligibility, no explicit senior-level requirement, a valid HTTP(S) application URL, and a relevance score of at least 70/100. Unknown or ineligible jobs, hybrid/onsite roles, and lower-scoring jobs remain stored for dashboard filtering and review but are never sent as confirmed India-eligible alerts. The dashboard can filter by career track, seniority, work mode, and India eligibility. Application URLs and company details remain labeled unverified unless independently checked.
 
 ## India job sources
 
-Cutshort, Naukri, Wellfound, and National Career Service are not integrated. During the endpoint check, Naukri returned HTTP 403; the other portals loaded their public pages, but no documented public job API/feed was verified. No company career pages are scraped; only the three configured public Greenhouse job-board APIs are queried. No login, CAPTCHA, or access-control workaround is used.
+Cutshort, Naukri, Wellfound, and National Career Service are not integrated. During the endpoint check, Naukri returned HTTP 403; the other portals loaded their public pages, but no documented public job API/feed was verified. The bot queries official public ATS JSON APIs; it does not scrape company career-page HTML. No login, CAPTCHA, or access-control workaround is used.
 
 These checks are endpoint smoke tests, not a review or approval of each portal's terms. `india_jobs.py` reports counts for India Remote, India Hybrid, and India Onsite records already collected by configured sources. An empty category is not evidence that no such jobs exist. Use of these portals for automated collection requires an official API/feed and review of its access terms.
+
+Additional candidate sources—Wellfound, Y Combinator Work at a Startup, We Work Remotely, Remote OK, Himalayas, Remotive, LinkedIn Jobs, and Naukri—are not claimed as new integrations by this project update. Sources without a verified, permitted API or feed remain unintegrated; no login, access-control, or scraping workaround is used.
 
 ## AI/ML news and reports
 
