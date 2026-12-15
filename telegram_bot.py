@@ -632,20 +632,14 @@ def _process_message(message, user_id, chat_id, update_id, path):
         finally:
             connection.close()
         reply = (
-            "Welcome! Send a search such as “show fresher remote Python jobs in India”. "
-            "Use /prefs to set defaults and /help to see commands."
+            "Welcome to the AI Intelligence & Research Bot. "
+            "Use /help to see available commands."
         )
     elif command == "/help":
         reply = (
-            "/search <query> — search collected jobs\n"
-            "/prefs — view preferences\n"
-            "/prefs skills|track|location|experience|remote|india <value> — set a filter\n"
-            "/prefs alerts on|off — control alerts\n"
-            "/prefs llm on|off — opt in/out of external LLM interpretation\n"
-            "/saved — list saved jobs\n"
-            "/track <job_id> — mark a job as applied\n"
-            "/unsubscribe — stop personalized alerts\n"
-            "You can also send a search in plain language."
+            "/help — show this message\n"
+            "/unsubscribe — stop notifications\n"
+            "/start — resume notifications"
         )
     elif command == "/unsubscribe":
         connection = connect_database(path)
@@ -661,67 +655,12 @@ def _process_message(message, user_id, chat_id, update_id, path):
             connection.commit()
         finally:
             connection.close()
-        reply = "Personalized job alerts are off. Send /start to turn them back on."
-    elif command == "/prefs":
-        if not argument:
-            reply = preference_summary(user_id, path)
-        else:
-            name, _, value = argument.partition(" ")
-            if not value:
-                raise ValueError("Use /prefs <field> <value>. See /help.")
-            update_preference(user_id, name.lower(), value, path)
-            reply = "Preference saved."
-            if name.lower() == "llm" and value.lower() == "on":
-                reply += (
-                    " Search text may be sent to the configured LLM provider when "
-                    "deterministic parsing is insufficient."
-                )
-    elif command == "/saved":
-        items = saved_jobs(user_id, path)
-        if not items:
-            reply = "No saved jobs yet. Use /search and tap Save."
-        else:
-            for job_id, title, company, application_url, listing_url, status in items:
-                keyboard = {"inline_keyboard": [[
-                    {"text": status, "callback_data": f"track:{job_id}"},
-                    {"text": "Remove", "callback_data": f"remove:{job_id}"},
-                    *([{"text": "Apply", "url": application_url or listing_url}]
-                      if (application_url or listing_url) else []),
-                ]]}
-                enqueue_message(
-                    user_id,
-                    chat_id,
-                    f"{key}:saved:{job_id}",
-                    f"{title}\n{company or 'Company not specified'}",
-                    keyboard,
-                    path,
-                )
-            return
-    elif command == "/track":
-        if not argument.isdigit():
-            raise ValueError("Use /track <job_id>.")
-        if not update_saved_job(user_id, int(argument), "Applied", path):
-            raise ValueError("Job not found.")
-        reply = "Application marked as applied."
+        reply = "AI intelligence notifications are off. Send /start to turn them back on."
     else:
-        query = argument if command == "/search" else text
         if command.startswith("/"):
             reply = "Unknown command. Use /help."
         else:
-            jobs = search_jobs(user_id, query, path)
-            if not jobs:
-                reply = "No matching jobs found in the collected listings. Try broader filters or update /prefs."
-            else:
-                for job in jobs:
-                    enqueue_message(
-                        user_id,
-                        chat_id,
-                        f"{key}:job:{job['id']}",
-                        job_message(job),
-                        job_keyboard(job),
-                        path,
-                    )
-                return
+            reply = "This bot delivers curated AI intelligence. Use /help for commands."
 
     enqueue_message(user_id, chat_id, f"{key}:reply", reply, path=path)
 

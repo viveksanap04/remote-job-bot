@@ -1,54 +1,37 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import api
-from career_engine import save_job
+from career_engine import initialize_database
 
 
-class JobApiSearchTests(unittest.TestCase):
-    def test_keywords_search_saved_description_and_returns_full_job_details(self):
+class IntelligenceApiTests(unittest.TestCase):
+    def test_summary_and_news_expose_published_intelligence(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "career.db")
-            job = {
-                "title": "Junior AI Engineer",
-                "company": "OpenAI",
-                "source": "OpenAI",
-                "link": "https://example.com/job",
-                "summary": "Build reliable PyTorch systems for researchers.",
-                "employment_type": "Full-time",
-                "analysis": {
-                    "dedupe_key": "openai|junior ai engineer",
-                    "experience": "Junior",
-                    "skills": ["PyTorch"],
-                    "score": 75,
-                    "salary": {"min": None},
-                },
-            }
-            save_job(job, path)
-
-            other_job = {
-                **job,
-                "title": "Data Analyst",
-                "company": "Other",
-                "source": "Other",
-                "link": "https://example.com/other",
-                "summary": "",
-                "employment_type": "",
-                "analysis": {**job["analysis"], "dedupe_key": "other|data analyst"},
-            }
-            save_job(other_job, path)
+            initialize_database(path)
+            connection = sqlite3.connect(path)
+            connection.execute(
+                """
+                INSERT INTO intelligence_content
+                (module, title, summary, content_hash, quality_score, status, created_at, published_at_utc)
+                VALUES ('concept', 'Transformer Attention', 'A technical concept', 'hash', 90, 'published',
+                        '2026-12-15T00:00:00+00:00', '2026-12-15T00:00:00+00:00')
+                """
+            )
+            connection.commit()
+            connection.close()
 
             with patch("api.DB_PATH", path):
-                results = api.jobs(keywords="researchers")
+                summary = api.summary()
+                news = api.news(limit=10)
 
-        self.assertEqual(len(results), 1)
-        self.assertEqual(
-            results[0]["description"],
-            "Build reliable PyTorch systems for researchers.",
-        )
-        self.assertEqual(results[0]["employment_type"], "Full-time")
+        self.assertEqual(summary["intelligence"], 1)
+        self.assertEqual(summary["published"], 1)
+        self.assertEqual(news[0]["module"], "concept")
 
 
 if __name__ == "__main__":

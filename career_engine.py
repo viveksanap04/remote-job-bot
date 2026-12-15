@@ -908,6 +908,41 @@ def initialize_database(path=DB_PATH):
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS intelligence_content (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                module TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL DEFAULT '',
+                source_url TEXT,
+                source_name TEXT,
+                published_at TEXT,
+                content_hash TEXT NOT NULL,
+                quality_score INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'candidate',
+                created_at TEXT NOT NULL,
+                published_at_utc TEXT,
+                UNIQUE(module, content_hash)
+            );
+            CREATE TABLE IF NOT EXISTS learning_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                topic_key TEXT NOT NULL,
+                module TEXT NOT NULL,
+                title TEXT NOT NULL,
+                difficulty INTEGER NOT NULL DEFAULT 1,
+                covered_at TEXT NOT NULL,
+                UNIQUE(topic_key)
+            );
+            CREATE TABLE IF NOT EXISTS intelligence_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                module TEXT NOT NULL,
+                success INTEGER NOT NULL,
+                candidates INTEGER NOT NULL DEFAULT 0,
+                published INTEGER NOT NULL DEFAULT 0,
+                error TEXT,
+                started_at TEXT NOT NULL,
+                completed_at TEXT NOT NULL
+            );
             CREATE INDEX IF NOT EXISTS idx_jobs_priority
                 ON jobs (score DESC, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_news_priority
@@ -916,6 +951,8 @@ def initialize_database(path=DB_PATH):
                 ON jobs (dedupe_key, notified_at);
             CREATE INDEX IF NOT EXISTS idx_notification_outbox_pending
                 ON notification_outbox (status, next_attempt_at, id);
+            CREATE INDEX IF NOT EXISTS idx_intelligence_module_status
+                ON intelligence_content (module, status, quality_score DESC);
             """
         )
         connection.execute("DROP TABLE IF EXISTS daily_skill_metrics")

@@ -2,42 +2,29 @@ import argparse
 import sys
 
 from career_engine import DB_PATH
-from jobs import run_global_job_engine
-from news_engine import run_news_engine
+from intelligence_engine import run_daily_intelligence, run_weekly_intelligence
 
 
-def run(daily_report=False, path=DB_PATH):
+def run(daily_report=False, weekly_report=False, path=DB_PATH):
     results = {}
     failures = []
-
     try:
-        results["jobs"] = run_global_job_engine(path)
-        print(
-            "Job engine complete: "
-            f'{results["jobs"]["unique_jobs"]} new listings, '
-            f'{results["jobs"]["new_eligible"]} alerts, '
-            f'{results["jobs"]["sources_checked"]} sources checked'
-        )
-        failures.extend(results["jobs"]["issues"])
+        results["intelligence"] = run_daily_intelligence(path)
+        failures.extend(results["intelligence"].get("issues", []))
     except Exception as error:
-        message = f"Job engine failed: {error}"
+        message = f"AI intelligence engine failed: {error}"
         print(message)
         failures.append(message)
 
-    try:
-        results["news"] = run_news_engine(path, daily_report=daily_report)
-        failures.extend(results["news"]["issues"])
-    except Exception as error:
-        message = f"News engine failed: {error}"
-        print(message)
-        failures.append(message)
+    if daily_report or weekly_report:
+        try:
+            results["weekly"] = run_weekly_intelligence(path)
+        except Exception as error:
+            message = f"Weekly AI intelligence report failed: {error}"
+            print(message)
+            failures.append(message)
 
-    print(
-        "Bot run finished: "
-        f'{len(failures)} issue(s); '
-        f'job alerts={results.get("jobs", {}).get("new_eligible", 0)}, '
-        f'new news articles={results.get("news", {}).get("new_articles", 0)}'
-    )
+    print(f"AI intelligence bot run finished: {len(failures)} issue(s)")
     return {"results": results, "issues": failures}
 
 
@@ -50,18 +37,13 @@ CRITICAL_MARKERS = (
 
 
 def exit_status(result):
-    """Fail the process when an engine is down or an alert could not be delivered.
-
-    A single source outage is recorded and printed, but it does not fail the run
-    when another source still produced results.
-    """
+    """Fail when the intelligence engine or a critical delivery fails."""
     results = result["results"]
-    if "jobs" not in results or "news" not in results:
+    if "intelligence" not in results:
         return 1
-    for name in ("jobs", "news"):
-        engine = results[name]
-        if engine.get("sources_checked", 0) == 0 and engine.get("issues"):
-            return 1
+    intelligence = results["intelligence"]
+    if intelligence.get("news", {}).get("sources_checked", 0) == 0 and intelligence.get("issues"):
+        return 1
     for issue in result["issues"]:
         lowered = issue.lower()
         if any(marker in lowered for marker in CRITICAL_MARKERS):
@@ -70,14 +52,23 @@ def exit_status(result):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Run the AI/ML job and news engines.")
+    parser = argparse.ArgumentParser(description="Run the AI Intelligence bot.")
     parser.add_argument(
         "--daily-report",
         action="store_true",
-        help="Send today's Asia/Kolkata AI/ML news report if it has not already been sent.",
+        help="Request daily intelligence delivery.",
+    )
+    parser.add_argument(
+        "--weekly-report",
+        action="store_true",
+        help="Request Sunday weekly intelligence synthesis.",
     )
     arguments = parser.parse_args(argv)
-    result = run(daily_report=arguments.daily_report)
+    result = run(
+        daily_report=arguments.daily_report,
+        weekly_report=arguments.weekly_report,
+        path=DB_PATH,
+    )
     return exit_status(result)
 
 

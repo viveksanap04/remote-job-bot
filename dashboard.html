@@ -3,236 +3,47 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Vishes AI Career Intelligence</title>
+  <title>AI Intelligence Dashboard</title>
   <style>
-    :root { --ink:#18212b; --muted:#66727d; --paper:#f6f3ed; --panel:#fffdf8; --line:#ddd7cc; --accent:#d65b3d; --teal:#146c70; }
-    * { box-sizing:border-box; }
-    body { margin:0; color:var(--ink); background:radial-gradient(circle at 85% 0%, #dbe9e2, transparent 30rem), var(--paper); font:15px Georgia, serif; }
-    header { max-width:1180px; margin:auto; padding:42px 24px 24px; display:flex; justify-content:space-between; align-items:end; gap:20px; }
-    h1 { margin:0; font-size:clamp(2rem,5vw,4.4rem); line-height:.95; font-weight:500; letter-spacing:0; max-width:620px; }
-    .status { color:var(--teal); font-family:system-ui,sans-serif; font-size:.8rem; text-transform:uppercase; letter-spacing:.08em; }
-    main { max-width:1180px; margin:auto; padding:0 24px 48px; }
-    .toolbar { display:flex; gap:10px; margin:12px 0 28px; font-family:system-ui,sans-serif; flex-wrap:wrap; }
-    input, button, select { border:1px solid var(--line); background:var(--panel); padding:11px 13px; border-radius:4px; font:14px system-ui,sans-serif; color:var(--ink); }
-    button { background:var(--ink); color:white; cursor:pointer; }
-    button.secondary { background:transparent; color:var(--ink); }
-    button:disabled { opacity:.55; cursor:default; }
-    .layout { display:grid; grid-template-columns:1.5fr .9fr; gap:18px; }
-    section { background:var(--panel); border:1px solid var(--line); padding:20px; }
-    section + section { margin-top:18px; }
-    h2 { margin:0 0 16px; font-size:1.25rem; font-weight:500; }
-    .job, .news, .application { border-top:1px solid var(--line); padding:15px 0; }
-    .job:first-child, .news:first-child, .application:first-child { border-top:0; padding-top:0; }
-    .job h3, .news h3, .application h3 { margin:0 0 6px; font-size:1.08rem; font-weight:600; }
-    .meta { color:var(--muted); font-family:system-ui,sans-serif; font-size:.82rem; line-height:1.5; }
-    a { color:var(--accent); text-decoration:none; }
-    .score { float:right; color:var(--teal); font-family:system-ui,sans-serif; font-weight:700; }
-    .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
-    .job details { margin-top:8px; color:var(--muted); font-family:system-ui,sans-serif; font-size:.85rem; line-height:1.55; }
-    .job summary { cursor:pointer; color:var(--teal); }
-    @media (max-width:760px) { header { display:block; } .status { margin-top:18px; } .layout { grid-template-columns:1fr; } input, select { flex:1; min-width:140px; } }
+    body { margin: 0; background: #f4f6f8; color: #17202a; font-family: system-ui, sans-serif; }
+    header { padding: 32px max(24px, calc((100% - 1100px) / 2)); background: #16202a; color: white; }
+    main { max-width: 1100px; margin: 24px auto; padding: 0 24px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+    article { background: white; border: 1px solid #dde3e8; border-radius: 8px; padding: 18px; }
+    h1, h2, h3 { margin-top: 0; }
+    .meta { color: #64748b; font-size: 14px; }
+    a { color: #0f766e; }
   </style>
 </head>
 <body>
-  <header>
-    <h1>Vishes AI<br>Career Intelligence</h1>
-    <div class="status" id="status">Connecting to API</div>
-  </header>
+  <header><h1>AI Intelligence &amp; Research</h1></header>
   <main>
-    <div class="toolbar">
-      <input id="keywords" placeholder="Search title, skills, or description" aria-label="Search jobs">
-      <input id="location" placeholder="Filter location" aria-label="Filter location">
-      <select id="experience" aria-label="Experience level">
-        <option value="">All experience levels</option>
-        <option>Fresher</option>
-        <option>Internship</option>
-        <option>Trainee</option>
-        <option>Junior</option>
-        <option>Entry Level</option>
-        <option>Associate</option>
-        <option>0–1 Years</option>
-        <option>0–2 Years</option>
-        <option>2–3 Years</option>
-        <option>3–5 Years</option>
-        <option>Senior</option>
-        <option>Internship</option>
-        <option>Experience not specified</option>
-      </select>
-      <select id="track" aria-label="Career track">
-        <option value="">All career tracks</option>
-        <option>AI/ML Engineering</option>
-        <option>Data Science &amp; Analytics</option>
-        <option>Generative AI &amp; LLMs</option>
-        <option>NLP</option>
-        <option>Computer Vision</option>
-        <option>Data Engineering &amp; MLOps</option>
-      </select>
-      <select id="remote" aria-label="Work mode">
-        <option value="">All work modes</option>
-        <option value="fully_remote">Fully remote</option>
-        <option value="hybrid">Hybrid</option>
-        <option value="onsite">Onsite</option>
-        <option value="unknown">Work mode unknown</option>
-      </select>
-      <select id="india" aria-label="India eligibility">
-        <option value="">Any India eligibility</option>
-        <option value="ELIGIBLE_INDIA">India eligible</option>
-        <option value="UNKNOWN_ELIGIBILITY">India unknown</option>
-        <option value="INELIGIBLE_INDIA">India ineligible</option>
-      </select>
-      <button id="refresh" type="button">Refresh</button>
-    </div>
-    <div class="layout">
-      <section><h2>Priority jobs</h2><div id="jobs">Loading...</div></section>
-      <div>
-        <section><h2>Applications</h2><div id="applications">Loading...</div></section>
-        <section><h2>AI news</h2><div id="news">Loading...</div></section>
-      </div>
-    </div>
+    <h2>Published intelligence</h2>
+    <div id="items" class="grid">Loading...</div>
   </main>
   <script>
-    const api = location.protocol === 'file:' ? 'http://127.0.0.1:8000' : '';
-    const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char]));
-    const list = value => Array.isArray(value) ? value : [];
-    const indiaLabel = value => ({
-      ELIGIBLE_INDIA: 'eligible',
-      INELIGIBLE_INDIA: 'ineligible',
-      UNKNOWN_ELIGIBILITY: 'unknown'
-    }[value] || value || 'unknown');
-    let trackedJobIds = new Set();
-
-    function jobLink(job) {
-      return job.application_url || job.listing_url || '';
-    }
-
-    async function readJson(response) {
-      if (!response.ok) {
-        const detail = await response.text();
-        throw new Error(detail || response.statusText);
-      }
-      return response.json();
-    }
-
-    async function trackJob(jobId) {
-      await readJson(await fetch(`${api}/applications/${jobId}`, { method: 'POST' }));
-      await loadData();
-    }
-
-    async function setStatus(applicationId, status) {
-      await readJson(await fetch(`${api}/applications/${applicationId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status })
-      }));
-      await loadData();
-    }
-
-    function renderJobs(jobs) {
-      const node = document.getElementById('jobs');
-      if (!jobs.length) {
-        node.innerHTML = '<div class="meta">No matching jobs yet.</div>';
-        return;
-      }
-      node.innerHTML = jobs.map(job => {
-        const tracked = trackedJobIds.has(job.id);
-        const link = jobLink(job);
-        return `<article class="job">
-          <span class="score">${esc(job.score)}/100</span>
-          <h3>${esc(job.title)}</h3>
-          <div class="meta">
-            ${esc(job.company || 'Company not specified')} · ${esc(job.location || 'Location not specified')}<br>
-            ${esc(job.experience_level || job.experience || 'Experience not specified')}
-            ${job.experience_conflict ? ' · Conflicting experience requirements' : ''}
-            · ${esc(job.career_track || 'Unclassified track')}
-            · ${esc(job.remote_status || 'unknown')} · India ${esc(indiaLabel(job.india_eligibility))}<br>
-            ${job.employment_type ? `${esc(job.employment_type)} · ` : ''}${esc(job.salary || 'Salary not specified')}<br>
-            ${esc(job.skills || 'Skills not specified')}<br>
-            ${esc(job.source || '')}
-            ${link ? `<br><a href="${esc(link)}" target="_blank" rel="noreferrer">Open application</a>` : ''}
-          </div>
-          ${job.description ? `<details><summary>Role description</summary><p>${esc(job.description)}</p></details>` : ''}
-          <div class="actions">
-            <button class="secondary" type="button" data-track="${job.id}" ${tracked ? 'disabled' : ''}>${tracked ? 'Tracking' : 'Track application'}</button>
-          </div>
-        </article>`;
-      }).join('');
-      node.querySelectorAll('[data-track]').forEach(button => {
-        button.addEventListener('click', () => trackJob(button.dataset.track));
+    fetch('/news?limit=100')
+      .then(response => response.json())
+      .then(items => {
+        const node = document.getElementById('items');
+        if (!items.length) {
+          node.textContent = 'No published intelligence yet.';
+          return;
+        }
+        node.innerHTML = items.map(item => `
+          <article>
+            <div class="meta">${escapeHtml(item.module)} · ${escapeHtml(item.source_name || 'Source not specified')}</div>
+            <h3>${escapeHtml(item.title)}</h3>
+            <p>${escapeHtml(item.summary || '')}</p>
+            ${item.source_url ? `<a href="${escapeHtml(item.source_url)}">Primary source</a>` : ''}
+          </article>
+        `).join('');
       });
+    function escapeHtml(value) {
+      const node = document.createElement('div');
+      node.textContent = value == null ? '' : value;
+      return node.innerHTML;
     }
-
-    function renderApplications(applications) {
-      const node = document.getElementById('applications');
-      if (!applications.length) {
-        node.innerHTML = '<div class="meta">No tracked applications yet.</div>';
-        return;
-      }
-      const statuses = ['Saved', 'Applied', 'Interview', 'Rejected', 'Offer'];
-      node.innerHTML = applications.map(item => `
-        <article class="application">
-          <h3>${esc(item.title)}</h3>
-          <div class="meta">${esc(item.company)} · ${esc(item.status)} · score ${esc(item.score)}</div>
-          <div class="actions">
-            ${statuses.map(status => `<button class="secondary" type="button" data-status="${item.id}:${status}" ${item.status === status ? 'disabled' : ''}>${status}</button>`).join('')}
-          </div>
-        </article>
-      `).join('');
-      node.querySelectorAll('[data-status]').forEach(button => {
-        const [id, status] = button.dataset.status.split(':');
-        button.addEventListener('click', () => setStatus(id, status));
-      });
-    }
-
-    function renderNews(news) {
-      const node = document.getElementById('news');
-      if (!news.length) {
-        node.innerHTML = '<div class="meta">No news collected yet.</div>';
-        return;
-      }
-      node.innerHTML = news.map(item => `
-        <article class="news">
-          <h3><a href="${esc(item.url)}" target="_blank" rel="noreferrer">${esc(item.title)}</a></h3>
-          <div class="meta">${esc(item.source)} · ${esc(item.category || 'Breaking AI News')} · importance ${esc(item.importance)}</div>
-        </article>
-      `).join('');
-    }
-
-    async function loadData() {
-      const status = document.getElementById('status');
-      try {
-        const keywords = encodeURIComponent(document.getElementById('keywords').value);
-        const location = encodeURIComponent(document.getElementById('location').value);
-        const experience = encodeURIComponent(document.getElementById('experience').value);
-        const track = encodeURIComponent(document.getElementById('track').value);
-        const remote = encodeURIComponent(document.getElementById('remote').value);
-        const india = encodeURIComponent(document.getElementById('india').value);
-        const [jobs, news, applications, summary] = await Promise.all([
-          fetch(`${api}/jobs?minimum_score=35&keywords=${keywords}&location=${location}&experience_level=${experience}&career_track=${track}&remote_status=${remote}&india_eligibility=${india}`).then(readJson),
-          fetch(`${api}/news?limit=8`).then(readJson),
-          fetch(`${api}/applications`).then(readJson),
-          fetch(`${api}/summary`).then(readJson)
-        ]);
-        trackedJobIds = new Set(list(applications).map(item => item.job_id));
-        status.textContent = `${summary.jobs} jobs · ${summary.alerts} alerts · ${summary.news} articles`;
-        renderJobs(list(jobs));
-        renderApplications(list(applications));
-        renderNews(list(news));
-      } catch (error) {
-        status.textContent = 'API unavailable';
-        document.getElementById('jobs').innerHTML = '<div class="meta">Start the API with python api.py, then refresh.</div>';
-      }
-    }
-
-    document.getElementById('refresh').addEventListener('click', loadData);
-    ['keywords', 'location'].forEach(id => {
-      document.getElementById(id).addEventListener('keydown', event => {
-      if (event.key === 'Enter') loadData();
-      });
-    });
-    ['experience', 'track', 'remote', 'india'].forEach(id => {
-      document.getElementById(id).addEventListener('change', loadData);
-    });
-    loadData();
   </script>
 </body>
 </html>
